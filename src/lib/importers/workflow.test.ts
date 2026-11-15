@@ -164,7 +164,7 @@ describe("development import workflow", () => {
     });
     expect(loadLorebook).toHaveBeenCalledWith("lore-1");
     expect(persistLorebook).toHaveBeenCalledWith(expect.objectContaining({ externalId: "lore-1" }), {
-      characterId: "character-1",
+      characterId: "character-1", principal: TEST_ADMIN_PRINCIPAL,
     });
   });
 

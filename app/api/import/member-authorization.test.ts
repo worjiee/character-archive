@@ -1,3 +1,4 @@
+vi.mock("../../../lib/prisma", () => ({ prisma: { character: { findMany: vi.fn(async () => [{ id: "character-1" }]) } } }));
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const auth = vi.hoisted(() => ({
@@ -73,6 +74,30 @@ describe("PUBLIC_ONLY import authorization", () => {
     expect((await preview(request("preview", body))).status).toBe(200);
     expect(janitor.normalizeManualJanitorCharacter).toHaveBeenCalledWith(SOURCE_URL, "{}");
     expect(previewJobs.createImportPreviewJob).toHaveBeenCalledWith("member-session", { name: "Manual preview" }, "manual-json");
+  });
+
+  it.each(["automatic-url", "manual-json"])("redacts hidden duplicate and moderation evidence on %s previews", async (method) => {
+    previewJobs.createImportPreviewJob.mockResolvedValue({ previewJobId: PREVIEW_JOB_ID, preview: {
+      name: "Submitted content", duplicateAnalysis: { classification: "EXACT_SOURCE", exactCharacterId: "hidden-id",
+        candidates: [{ characterId: "hidden-id", name: "SECRET", creatorName: "SECRET", avatarUrl: "SECRET" }] },
+      moderation: { blocked: true, matches: [{ ruleId: "SECRET", value: "SECRET" }] },
+    } });
+    const response = await preview(request("preview", { method, url: SOURCE_URL, sourceJson: "{}" }));
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    const body = await response.text();
+    for (const secret of ["hidden-id", "SECRET", "EXACT_SOURCE"]) expect(body).not.toContain(secret);
+    expect(JSON.parse(body).preview.duplicateAnalysis).toEqual({ classification: "NO_MATCH", candidates: [] });
+  });
+
+  it("redacts hidden save results and converts database races into safe conflicts", async () => {
+    previewJobs.saveImportPreviewJob.mockResolvedValue({ characterId: "hidden-id", characterSourceId: "source-id", blockedReason: "SECRET" });
+    const response = await save(request("save", { previewJobId: PREVIEW_JOB_ID }));
+    expect(await response.json()).toEqual({ result: { characterId: null, blockedReason: null } });
+    previewJobs.saveImportPreviewJob.mockRejectedValue({ code: "P2002", message: "SQL SECRET credential" });
+    const failed = await save(request("save", { previewJobId: PREVIEW_JOB_ID }));
+    expect(failed.status).toBe(409);
+    expect(await failed.json()).toEqual({ error: { code: "IMPORT_CONFLICT", message: "This import cannot be saved. Ask an administrator to review it." } });
   });
 
   it("rejects MEMBER force-linking before preview consumption", async () => {

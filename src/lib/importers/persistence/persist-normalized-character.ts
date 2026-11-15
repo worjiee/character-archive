@@ -1,3 +1,4 @@
+import { authorizeMemberLorebooks, importPrincipal, ImportAuthorizationError, isImportWriteConflict } from "./authorization";
 import { Prisma, type PrismaClient } from "../../../../generated/prisma/client";
 import type {
   NormalizedCharacter,
@@ -94,7 +95,10 @@ export async function persistNormalizedCharacter(
       maxWait: CHARACTER_IMPORT_TRANSACTION_MAX_WAIT_MS,
       timeout: CHARACTER_IMPORT_TRANSACTION_TIMEOUT_MS,
     },
-  );
+  ).catch((error: unknown) => {
+    if (isImportWriteConflict(error)) throw new ImportAuthorizationError();
+    throw error;
+  });
 }
 
 export async function persistNormalizedCharacterInTransaction(
@@ -107,6 +111,9 @@ export async function persistNormalizedCharacterInTransaction(
     artworkSha256?: string;
   },
 ): Promise<PersistNormalizedCharacterResult> {
+  const principal = await importPrincipal(tx, options.principal.userId);
+  const member = principal.role !== "ADMIN";
+  if (member && options.targetCharacterId) throw new ImportAuthorizationError();
   character = normalizeCharacterProse(character);
   const now = options.now;
   const rawData = toPrismaJson(character.rawData);
@@ -163,6 +170,12 @@ export async function persistNormalizedCharacterInTransaction(
           sourceUpdatedAt: true,
         },
       });
+      if (existingSource) {
+        if (member) throw new ImportAuthorizationError();
+        const existingCharacter = await tx.character.findUnique({ where: { id: existingSource.characterId }, select: { status: true } });
+        if (!existingCharacter || existingCharacter.status === "DELETED") throw new ImportAuthorizationError();
+      }
+      const existingLorebooks = member ? await authorizeMemberLorebooks(tx, character, principal) : new Set<string>();
       const isNewCharacter = !existingSource && !options.targetCharacterId?.trim();
 
       let source: {
@@ -264,7 +277,7 @@ export async function persistNormalizedCharacterInTransaction(
           });
         }
       } else {
-        source = await tx.characterSource.upsert({
+        const sourceWrite = {
           where: {
             platform_externalId: {
               platform: character.platform,
@@ -319,7 +332,10 @@ export async function persistNormalizedCharacterInTransaction(
               },
             },
           },
-        });
+        } satisfies Prisma.CharacterSourceUpsertArgs;
+        source = member
+          ? await tx.characterSource.create({ data: sourceWrite.create, select: sourceWrite.select })
+          : await tx.characterSource.upsert(sourceWrite);
       }
 
       if ("provenance" in character) {
@@ -365,13 +381,15 @@ export async function persistNormalizedCharacterInTransaction(
 
       const moderationGreetings = await synchronizeGreetings(tx, source, greetings);
       await synchronizeSourceTags(tx, source, tags);
-      await persistEmbeddedLorebooks(tx, character.embeddedLorebooks ?? [], now);
+      await persistEmbeddedLorebooks(tx, character.embeddedLorebooks ?? [], now, member, existingLorebooks);
       await synchronizeLorebooks(
         tx,
         source.characterId,
         character.platform,
         lorebookRows,
         now,
+        member,
+        existingLorebooks,
       );
       const moderation = await evaluateCharacterForPersistence(tx, {
         id: source.characterId,
@@ -428,9 +446,12 @@ async function persistEmbeddedLorebooks(
   tx: Prisma.TransactionClient,
   lorebooks: NonNullable<NormalizedCharacter["embeddedLorebooks"]>,
   now: Date,
+  member: boolean,
+  existingKeys: Set<string>,
 ): Promise<void> {
   for (const lorebook of uniqueBy(lorebooks, (item) => `${item.platform}:${item.externalId}`)) {
-    const record = await tx.lorebook.upsert({
+    if (member && existingKeys.has(`${lorebook.platform}:${lorebook.externalId}`)) continue;
+    const bookWrite = {
       where: {
         sourcePlatform_externalId: {
           sourcePlatform: lorebook.platform,
@@ -454,7 +475,11 @@ async function persistEmbeddedLorebooks(
         lastSyncedAt: now,
       },
       select: { id: true },
-    });
+    } satisfies Prisma.LorebookUpsertArgs;
+    const record = member
+      ? await tx.lorebook.create({ data: bookWrite.create, select: bookWrite.select })
+      : await tx.lorebook.upsert(bookWrite);
+    existingKeys.add(`${lorebook.platform}:${lorebook.externalId}`);
     const entryIds = lorebook.entries.map((entry) => entry.externalEntryId);
     await tx.lorebookEntry.deleteMany({
       where: {
@@ -649,17 +674,19 @@ async function synchronizeLorebooks(
   platform: NormalizedCharacter["platform"],
   referenceRows: Array<{ externalId: string; title: string; sourceUrl: string }>,
   now: Date,
+  member: boolean,
+  existingKeys: Set<string>,
 ): Promise<void> {
   const lorebookIds: string[] = [];
 
   if (referenceRows.length > 0) {
     await tx.lorebook.createMany({
-      data: referenceRows.map((reference) => ({
+      data: referenceRows.filter((reference) => !member || !existingKeys.has(`${platform}:${reference.externalId}`)).map((reference) => ({
         ...reference,
         sourcePlatform: platform,
         lastSyncedAt: now,
       })),
-      skipDuplicates: true,
+      skipDuplicates: !member,
     });
     const records = await tx.lorebook.findMany({
       where: {
@@ -680,7 +707,7 @@ async function synchronizeLorebooks(
         );
       }
       lorebookIds.push(record.id);
-      if (record.title !== reference.title || record.sourceUrl !== reference.sourceUrl) {
+      if (!member && (record.title !== reference.title || record.sourceUrl !== reference.sourceUrl)) {
         await tx.lorebook.update({
           where: { id: record.id },
           data: { title: reference.title, sourceUrl: reference.sourceUrl },
@@ -688,7 +715,7 @@ async function synchronizeLorebooks(
       }
     }
 
-    await tx.lorebook.updateMany({
+    if (!member) await tx.lorebook.updateMany({
       where: { id: { in: lorebookIds } },
       data: { lastSyncedAt: now },
     });

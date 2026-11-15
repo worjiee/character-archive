@@ -1,3 +1,4 @@
+import { ImportAuthorizationError, isImportWriteConflict } from "../../../src/lib/importers/persistence/authorization";
 import { DevelopmentFixtureError } from "../../../src/lib/importers/development";
 import {
   JanitorNormalizationError,
@@ -108,12 +109,16 @@ export function getLinkSelection(body: unknown): {
 }
 
 export function importErrorResponse(error: unknown, persistence = false): Response {
+  if (error instanceof ImportAuthorizationError || isImportWriteConflict(error)) {
+    return jsonError("IMPORT_CONFLICT", "This import cannot be saved. Ask an administrator to review it.", 409);
+  }
+
   if (error instanceof BridgeError) {
     return jsonError(error.code, error.message, error.status);
   }
 
   if (error instanceof ImportPreviewJobError) {
-    return jsonError(error.code, error.message, error.status, error.savedCharacterId);
+    return jsonError(error.code, error.message, error.status);
   }
 
   if (error instanceof FallbackReviewError) {
@@ -197,7 +202,7 @@ export function importErrorResponse(error: unknown, persistence = false): Respon
   }
 
   if (error instanceof TypeError) {
-    return jsonError("INVALID_JANITOR_URL", error.message, 400);
+    return jsonError("INVALID_IMPORT_REQUEST", "The import request could not be processed.", 400);
   }
 
   console.error(persistence ? "Character persistence failed" : "Character preview failed", error);

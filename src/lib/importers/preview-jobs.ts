@@ -1,3 +1,4 @@
+import { ImportAuthorizationError, isImportWriteConflict } from "./persistence/authorization";
 import { randomUUID } from "node:crypto";
 import { NotificationCategory, Prisma, type PrismaClient } from "../../../generated/prisma/client";
 import type { AuthenticatedPrincipal } from "../auth";
@@ -211,6 +212,13 @@ export async function saveImportPreviewJob(
   let result;
   try {
     result = await client.$transaction(async (tx) => {
+      const owner = await tx.userSession.findUnique({
+        where: { id: userSessionId },
+        select: { userId: true, expiresAt: true, user: { select: { accessStatus: true } } },
+      });
+      if (!owner || owner.userId !== principal.userId || owner.expiresAt <= now || owner.user.accessStatus !== "ACTIVE") {
+        throw new ImportAuthorizationError();
+      }
       const claimed = await tx.importPreviewJob.updateMany({
         where: { id: job.id, userSessionId, consumedAt: null, expiresAt: { gt: now } },
         data: { consumedAt: now },
@@ -317,6 +325,7 @@ export async function saveImportPreviewJob(
         console.error("Failed to emit IMPORT_FAILED notification", notifError);
       }
     }
+    if (isImportWriteConflict(error)) throw new ImportAuthorizationError();
     throw error;
   }
   if (restored.artwork && store) {

@@ -2,7 +2,7 @@ import { Prisma, type PrismaClient } from "../../../../generated/prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const publication = vi.hoisted(() => ({ publishCharacterWithFavoriteCreatorNotifications: vi.fn().mockResolvedValue({ published: true, notificationCount: 0 }) }));
 vi.mock("../../characters/publication", () => publication);
-import { TEST_ADMIN_PRINCIPAL } from "../../auth/test-principals";
+import { TEST_ADMIN_PRINCIPAL, TEST_MEMBER_PRINCIPAL } from "../../auth/test-principals";
 import type { NormalizedCharacter } from "../types";
 import {
   CHARACTER_IMPORT_TRANSACTION_MAX_WAIT_MS,
@@ -45,7 +45,7 @@ function createCharacter(overrides: Partial<NormalizedCharacter> = {}): Normaliz
   };
 }
 
-function createDatabaseMock(options: { failTagCreateMany?: boolean; status?: string; keywordRule?: string } = {}) {
+function createDatabaseMock(options: { failTagCreateMany?: boolean; status?: string; keywordRule?: string; role?: "ADMIN" | "MEMBER" } = {}) {
   const state = {
     character: {
       name: "Existing name",
@@ -227,6 +227,7 @@ function createDatabaseMock(options: { failTagCreateMany?: boolean; status?: str
   };
 
   const tx = {
+    user: { findUnique: vi.fn(async () => ({ id: TEST_ADMIN_PRINCIPAL.userId, username: "admin", displayName: null, role: options.role ?? "ADMIN", accessStatus: "ACTIVE" })) },
     characterSource: {
       create: operations.characterSourceCreate,
       update: operations.characterSourceUpdate,
@@ -258,6 +259,7 @@ function createDatabaseMock(options: { failTagCreateMany?: boolean; status?: str
       findMany: operations.sourceTagFindMany,
     },
     lorebook: {
+      findUnique: vi.fn(async () => null),
       createMany: operations.lorebookCreateMany,
       findMany: operations.lorebookFindMany,
       update: operations.lorebookUpdate,
@@ -1065,5 +1067,52 @@ describe("persistNormalizedCharacter", () => {
         where: { id: "source-1" },
       }),
     );
+  });
+});
+
+
+describe("Stage 1 transactional create-only authorization", () => {
+  it("uses create, never upsert, for a new member character even when caller claims ADMIN", async () => {
+    const db = createDatabaseMock({ role: "MEMBER" });
+    await persistNormalizedCharacter(createCharacter(), { client: db.client, principal: TEST_ADMIN_PRINCIPAL, now: () => NOW });
+    expect(db.operations.characterSourceCreate).toHaveBeenCalledOnce();
+    expect(db.operations.characterSourceUpsert).not.toHaveBeenCalled();
+    expect(db.operations.lorebookUpdate).not.toHaveBeenCalled();
+    expect(db.operations.lorebookUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it.each(["ACTIVE", "QUARANTINED", "BLOCKED", "DELETED"])("rejects a member exact source in %s without any shared write", async (status) => {
+    const db = createDatabaseMock({ role: "MEMBER", status });
+    db.operations.characterSourceFindUnique.mockResolvedValue({ id: "source-private", characterId: "character-private", sourceCreatedAt: null, sourceUpdatedAt: null });
+    const before = structuredClone(db.state);
+    await expect(persistNormalizedCharacter(createCharacter(), { client: db.client, principal: TEST_MEMBER_PRINCIPAL })).rejects.toMatchObject({ code: "IMPORT_CONFLICT", status: 409 });
+    expect(db.state).toEqual(before);
+    expect(db.operations.characterSourceUpsert).not.toHaveBeenCalled();
+    expect(db.operations.characterSourceCreate).not.toHaveBeenCalled();
+    expect(db.operations.greetingDeleteMany).not.toHaveBeenCalled();
+    expect(db.operations.sourceTagDeleteMany).not.toHaveBeenCalled();
+    expect(db.operations.characterLorebookDeleteMany).not.toHaveBeenCalled();
+    expect(db.operations.characterUpdate).not.toHaveBeenCalled();
+  });
+
+  it("rejects member attachments at the persistence boundary", async () => {
+    const db = createDatabaseMock({ role: "MEMBER" });
+    await expect(persistNormalizedCharacterInTransaction(db.tx, createCharacter(), { principal: TEST_ADMIN_PRINCIPAL, targetCharacterId: "existing", now: NOW })).rejects.toMatchObject({ code: "IMPORT_CONFLICT" });
+    expect(db.operations.characterSourceCreate).not.toHaveBeenCalled();
+  });
+
+  it("requires explicit restoration for an ADMIN exact-source reimport", async () => {
+    const db = createDatabaseMock({ status: "DELETED" });
+    db.operations.characterSourceFindUnique.mockResolvedValue({ id: "source", characterId: "deleted", sourceCreatedAt: null, sourceUpdatedAt: null });
+    await expect(persistNormalizedCharacter(createCharacter(), { client: db.client, principal: TEST_ADMIN_PRINCIPAL })).rejects.toMatchObject({ code: "IMPORT_CONFLICT" });
+    expect(db.operations.characterSourceUpsert).not.toHaveBeenCalled();
+  });
+
+  it("maps a concurrent create collision to a safe conflict without update fallback", async () => {
+    const db = createDatabaseMock({ role: "MEMBER" });
+    db.operations.characterSourceCreate.mockRejectedValueOnce({ code: "P2002", meta: { target: "private-source" } });
+    await expect(persistNormalizedCharacter(createCharacter(), { client: db.client, principal: TEST_MEMBER_PRINCIPAL })).rejects.toMatchObject({ code: "IMPORT_CONFLICT", message: "This import cannot be saved. Ask an administrator to review it." });
+    expect(db.operations.characterSourceUpsert).not.toHaveBeenCalled();
+    expect(db.wasCommitted()).toBe(false);
   });
 });

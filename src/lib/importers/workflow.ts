@@ -58,7 +58,7 @@ export interface DevelopmentImportSaveResult extends PersistNormalizedCharacterR
 export type DevelopmentLorebookLoader = (externalId: string) => Promise<NormalizedLorebook>;
 export type DevelopmentLorebookPersister = (
   lorebook: NormalizedLorebook,
-  options: { characterId: string },
+  options: { characterId: string; principal: AuthenticatedPrincipal },
 ) => Promise<PersistNormalizedLorebookResult>;
 
 export function toImportPreview(
@@ -174,7 +174,7 @@ export async function saveDevelopmentCharacter(
       lorebooks.push(
         await (dependencies.persistLorebook ?? persistNormalizedLorebook)(
           normalizedLorebook,
-          { characterId: persistedCharacter.characterId },
+          { characterId: persistedCharacter.characterId, principal: dependencies.principal },
         ),
       );
     }

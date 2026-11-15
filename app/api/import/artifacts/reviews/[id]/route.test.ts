@@ -21,7 +21,7 @@ describe("fallback review API", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     auth.requireUserApiSession.mockResolvedValue(null);
-    auth.getAuthenticatedUserApiSession.mockResolvedValue({ sessionId: "session-a" });
+    auth.getAuthenticatedUserApiSession.mockResolvedValue({ sessionId: "session-a", principal: { userId: "user-a", role: "MEMBER" } });
     fallback.detail.mockReturnValue({ reviewId: "review-123", displayName: "Private" });
     fallback.createFallbackReviewPreview.mockResolvedValue({ previewJobId: "preview-123456789", expiresAt: "2026-09-01T00:15:00.000Z", preview: { name: "Reviewed" } });
   });

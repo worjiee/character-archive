@@ -1,3 +1,4 @@
+import { importJson } from "../../../../src/lib/importers/presentation";
 import { getAuthenticatedUserApiSession, requireUserApiSession } from "@/src/lib/auth";
 import {
   ARTIFACT_LIMITS,
@@ -53,6 +54,7 @@ export async function POST(request: Request): Promise<Response> {
     const session = await getAuthenticatedUserApiSession(request);
     if (!session) return error("AUTH_REQUIRED", "Authentication required.", 401);
 
+    const json = (value: unknown, init?: ResponseInit) => importJson(value, session.principal, init);
     const bytes = await readExactRequestBody(request, declaredLength);
     const inspection = inspectArtifact(bytes, filename);
     if (inspection.items.some((item) => item.artwork)) {
@@ -93,7 +95,7 @@ export async function POST(request: Request): Promise<Response> {
     const createdJobs = await persistPreparedImportPreviewJobs(prepared.map(({ job }) => job), prisma);
     const jobs = new Map(prepared.map((entry, index) => [entry.item.filename, createdJobs[index]]));
 
-    return Response.json({
+    return await json({
       kind: inspection.kind,
       manifest: inspection.manifest,
       warnings: inspection.warnings,

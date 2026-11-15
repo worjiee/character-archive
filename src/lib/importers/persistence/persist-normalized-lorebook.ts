@@ -1,7 +1,10 @@
+import { importPrincipal, ImportAuthorizationError, isImportWriteConflict } from "./authorization";
+import type { AuthenticatedPrincipal } from "../../auth";
 import { Prisma, type PrismaClient } from "../../../../generated/prisma/client";
 import type { NormalizedLorebook, NormalizedLorebookEntry } from "../types";
 
 export interface PersistNormalizedLorebookOptions {
+  principal: AuthenticatedPrincipal;
   client?: PrismaClient;
   characterId?: string;
   now?: () => Date;
@@ -15,14 +18,18 @@ export interface PersistNormalizedLorebookResult {
 
 export async function persistNormalizedLorebook(
   lorebook: NormalizedLorebook,
-  options: PersistNormalizedLorebookOptions = {},
+  options: PersistNormalizedLorebookOptions,
 ): Promise<PersistNormalizedLorebookResult> {
   const client = options.client ?? (await import("../../../../lib/prisma")).prisma;
   const now = options.now?.() ?? new Date();
   const rawData = toPrismaJson(lorebook.rawData);
 
   return client.$transaction(async (tx) => {
-    const record = await tx.lorebook.upsert({
+    const principal = await importPrincipal(tx, options.principal.userId);
+    const member = principal.role !== "ADMIN";
+    if (member && options.characterId) throw new ImportAuthorizationError();
+    if (member && await tx.lorebook.findUnique({ where: { sourcePlatform_externalId: { sourcePlatform: lorebook.platform, externalId: lorebook.externalId } }, select: { id: true } })) throw new ImportAuthorizationError();
+    const write = {
       where: {
         sourcePlatform_externalId: {
           sourcePlatform: lorebook.platform,
@@ -46,7 +53,8 @@ export async function persistNormalizedLorebook(
         lastSyncedAt: now,
       },
       select: { id: true },
-    });
+    } satisfies Prisma.LorebookUpsertArgs;
+    const record = member ? await tx.lorebook.create({ data: write.create, select: write.select }) : await tx.lorebook.upsert(write);
 
     const entryIds = lorebook.entries.map((entry) => entry.externalEntryId);
     await tx.lorebookEntry.deleteMany({
@@ -78,7 +86,10 @@ export async function persistNormalizedLorebook(
       entryCount: lorebook.entries.length,
       characterId: options.characterId ?? null,
     };
-  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }).catch((error: unknown) => {
+    if (isImportWriteConflict(error)) throw new ImportAuthorizationError();
+    throw error;
+  });
 }
 
 async function upsertEntry(

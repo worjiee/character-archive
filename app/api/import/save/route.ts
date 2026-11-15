@@ -1,3 +1,4 @@
+import { importJson } from "../../../../src/lib/importers/presentation";
 import { getAuthenticatedUserApiSession, requireUserApiSession } from "@/src/lib/auth";
 import {
   getImportMethod,
@@ -20,7 +21,7 @@ export async function POST(request: Request): Promise<Response> {
       return Response.json({ error: "Administrator access required." }, { status: 403 });
     }
     const { saveImportPreviewJob } = await import("../../../../src/lib/importers/preview-jobs");
-    return Response.json({
+    return await importJson({
       result: await saveImportPreviewJob(
         session.sessionId,
         session.principal,
@@ -29,7 +30,7 @@ export async function POST(request: Request): Promise<Response> {
         targetCharacterId,
         },
       ),
-    });
+    }, session.principal);
   } catch (error) {
     return importErrorResponse(error, true);
   }

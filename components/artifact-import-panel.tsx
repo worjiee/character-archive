@@ -120,10 +120,10 @@ export function ArtifactImportPanel() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ method: "artifact-upload", previewJobId: item.previewJobId, linkMode: "CREATE_SEPARATE" }),
         });
-        const body = await response.json() as { result?: { characterId: string }; error?: { message?: string; savedCharacterId?: string } };
+        const body = await response.json() as { result?: { characterId: string | null }; error?: { message?: string; savedCharacterId?: string } };
         const characterId = body.result?.characterId ?? body.error?.savedCharacterId;
-        if (!response.ok || !characterId) throw new Error(body.error?.message ?? "Save failed.");
-        nextSaved.set(item.filename, characterId);
+        if (!response.ok || !body.result) throw new Error(body.error?.message ?? "Save failed.");
+        nextSaved.set(item.filename, characterId ?? "");
         nextErrors.delete(item.filename);
       } catch (caught) {
         nextErrors.set(item.filename, caught instanceof Error ? caught.message : "Save failed.");

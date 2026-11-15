@@ -1,3 +1,4 @@
+import { importJson } from "../../../../src/lib/importers/presentation";
 import { getAuthenticatedUserApiSession, requireUserApiSession } from "@/src/lib/auth";
 import {
   getImportMethod,
@@ -30,11 +31,11 @@ export async function POST(request: Request): Promise<Response> {
     const { createImportPreviewJob } = await import("../../../../src/lib/importers/preview-jobs");
     if (method === "manual-json") {
       const { normalizeManualJanitorCharacter } = await import("../../../../src/lib/importers/janitor");
-      return Response.json(await createImportPreviewJob(
+      return await importJson(await createImportPreviewJob(
         session.sessionId,
         normalizeManualJanitorCharacter(sourceUrl, getSourceJson(body)),
         "manual-json",
-      ));
+      ), session.principal);
     }
     const { defaultSourceOrchestrator } = await import("../../../../src/lib/importers/retrieval");
     const support = defaultSourceOrchestrator.supportState(sourceUrl);
@@ -61,11 +62,11 @@ export async function POST(request: Request): Promise<Response> {
       candidate,
       "automatic-url",
     );
-    return Response.json({
+    return await importJson({
       ...job,
       detectedProvider: support.detectedProvider,
       supportState: support.state,
-    });
+    }, session.principal);
   } catch (error) {
     const response = importErrorResponse(error);
     if (!resolvedSupportState) return response;

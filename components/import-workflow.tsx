@@ -20,6 +20,8 @@ interface ImportWorkflowProps {
   isAdmin?: boolean;
 }
 
+type ImportSaveResult = Omit<PersistNormalizedCharacterResult, "characterId" | "characterSourceId"> & { characterId: string | null };
+
 interface ApiErrorBody {
   error?: { code?: string; message?: string; savedCharacterId?: string };
 }
@@ -55,7 +57,7 @@ export function ImportWorkflow({
   const [savedCharacterId, setSavedCharacterId] = useState<string | null>(null);
   const previewInFlightRef = useRef(false);
   const [saveResult, setSaveResult] =
-    useState<PersistNormalizedCharacterResult | null>(null);
+    useState<ImportSaveResult | null>(null);
 
   const [connectionStatus, setConnectionStatus] = useState<{
     connected: boolean;
@@ -194,7 +196,7 @@ export function ImportWorkflow({
   }
 
   async function handleSave() {
-    if (!previewJobId || !preview || saving || savedCharacterId) return;
+    if (!previewJobId || !preview || saving || savedCharacterId || saveResult) return;
     setSaving(true);
     setError(null);
     try {
@@ -226,7 +228,7 @@ export function ImportWorkflow({
         body: JSON.stringify(payload),
       });
       const body = (await response.json()) as {
-        result?: PersistNormalizedCharacterResult;
+        result?: ImportSaveResult;
       } & ApiErrorBody;
       if (!response.ok || !body.result) {
         if (body.error?.code === "PREVIEW_CONSUMED" && body.error.savedCharacterId) {
@@ -547,7 +549,7 @@ function CharacterPreview({
   onSelectTargetCharacterId: (id: string) => void;
   savedCharacterId: string | null;
   savedLinkMode: "CREATE_SEPARATE" | "ATTACH_TO_EXISTING";
-  saveResult: PersistNormalizedCharacterResult | null;
+  saveResult: ImportSaveResult | null;
   saving: boolean;
   onSave: () => Promise<void>;
 }) {
@@ -819,7 +821,7 @@ function CharacterPreview({
         </PreviewDetails>
       </div>
       <div className="flex flex-col gap-3 border-t border-zinc-800 bg-zinc-950/30 px-5 py-4 sm:flex-row sm:items-center sm:justify-between md:px-6">
-        {savedCharacterId ? (
+        {saveResult || savedCharacterId ? (
           <div
             role="status"
             className={
@@ -840,8 +842,7 @@ function CharacterPreview({
               <p>Source attached to existing character successfully.</p>
             ) : (
               <p>
-                Saved successfully. Re-importing this source updates the same
-                record.
+                Saved successfully. Existing shared characters can only be updated by an administrator.
               </p>
             )}
           </div>
@@ -864,6 +865,8 @@ function CharacterPreview({
               ? "Review quarantined character"
               : "View character"}
           </Link>
+        ) : saveResult ? (
+          <span className="text-xs text-zinc-400">Saved. This character is not currently available to view.</span>
         ) : (
           <button
             type="button"

@@ -1,3 +1,4 @@
+import { TEST_ADMIN_PRINCIPAL } from "../../auth/test-principals";
 import { Prisma, type PrismaClient } from "../../../../generated/prisma/client";
 import { describe, expect, it, vi } from "vitest";
 import type { NormalizedLorebook } from "../types";
@@ -64,6 +65,7 @@ function databaseMock() {
   });
   const relationUpsert = vi.fn(async () => ({ characterId: "character-1", lorebookId: "lorebook-1" }));
   const tx = {
+    user: { findUnique: vi.fn(async () => ({ id: TEST_ADMIN_PRINCIPAL.userId, username: "admin", displayName: null, role: "ADMIN", accessStatus: "ACTIVE" })) },
     lorebook: { upsert: lorebookUpsert },
     lorebookEntry: { deleteMany: entryDeleteMany, upsert: entryUpsert },
     characterLorebook: { upsert: relationUpsert },
@@ -81,7 +83,7 @@ function databaseMock() {
 describe("persistNormalizedLorebook", () => {
   it("creates a lorebook and its entries transactionally", async () => {
     const db = databaseMock();
-    await expect(persistNormalizedLorebook(lorebook(), { client: db.client, now: () => NOW }))
+    await expect(persistNormalizedLorebook(lorebook(), { principal: TEST_ADMIN_PRINCIPAL, client: db.client, now: () => NOW }))
       .resolves.toEqual({ lorebookId: "lorebook-1", entryCount: 2, characterId: null });
     expect(db.lorebookUpsert).toHaveBeenCalledWith(expect.objectContaining({
       where: { sourcePlatform_externalId: { sourcePlatform: "JANITOR_AI", externalId: "fixture-lore-dku" } },
@@ -93,8 +95,8 @@ describe("persistNormalizedLorebook", () => {
 
   it("re-imports through the same lorebook and entry upsert identities", async () => {
     const db = databaseMock();
-    await persistNormalizedLorebook(lorebook([entry("one", "Original", 1)]), { client: db.client });
-    await persistNormalizedLorebook(lorebook([entry("one", "Updated", 2)]), { client: db.client });
+    await persistNormalizedLorebook(lorebook([entry("one", "Original", 1)]), { principal: TEST_ADMIN_PRINCIPAL, client: db.client });
+    await persistNormalizedLorebook(lorebook([entry("one", "Updated", 2)]), { principal: TEST_ADMIN_PRINCIPAL, client: db.client });
     expect(db.lorebookUpsert).toHaveBeenCalledTimes(2);
     expect(db.entryUpsert.mock.calls[1][0]).toMatchObject({
       where: { lorebookId_externalEntryId: { lorebookId: "lorebook-1", externalEntryId: "one" } },
@@ -106,7 +108,7 @@ describe("persistNormalizedLorebook", () => {
     const db = databaseMock();
     db.entries.set("lorebook-1:stale", { content: "Stale" });
     db.entries.set("lorebook-1:keep", { content: "Old" });
-    await persistNormalizedLorebook(lorebook([entry("keep", "New", 0)]), { client: db.client });
+    await persistNormalizedLorebook(lorebook([entry("keep", "New", 0)]), { principal: TEST_ADMIN_PRINCIPAL, client: db.client });
     expect(db.entryDeleteMany).toHaveBeenCalledWith({
       where: { lorebookId: "lorebook-1", externalEntryId: { notIn: ["keep"] } },
     });
@@ -117,7 +119,7 @@ describe("persistNormalizedLorebook", () => {
   it("associates the lorebook to a character without duplicating the relation", async () => {
     const db = databaseMock();
     const result = await persistNormalizedLorebook(lorebook([]), {
-      client: db.client,
+      principal: TEST_ADMIN_PRINCIPAL, client: db.client,
       characterId: "character-1",
     });
     expect(result.characterId).toBe("character-1");
@@ -131,11 +133,11 @@ describe("persistNormalizedLorebook", () => {
   it("converges association-first and entries-later imports on the same source identity", async () => {
     const db = databaseMock();
     await persistNormalizedLorebook(lorebook([]), {
-      client: db.client,
+      principal: TEST_ADMIN_PRINCIPAL, client: db.client,
       characterId: "character-1",
     });
     await persistNormalizedLorebook(lorebook([entry("one", "Later entry", 1)]), {
-      client: db.client,
+      principal: TEST_ADMIN_PRINCIPAL, client: db.client,
     });
 
     expect(db.lorebookUpsert).toHaveBeenCalledTimes(2);
@@ -150,9 +152,9 @@ describe("persistNormalizedLorebook", () => {
   it("converges entries-first and association-later imports on the same source identity", async () => {
     const db = databaseMock();
     const normalized = lorebook([entry("one", "Existing entry", 1)]);
-    await persistNormalizedLorebook(normalized, { client: db.client });
+    await persistNormalizedLorebook(normalized, { principal: TEST_ADMIN_PRINCIPAL, client: db.client });
     await persistNormalizedLorebook(normalized, {
-      client: db.client,
+      principal: TEST_ADMIN_PRINCIPAL, client: db.client,
       characterId: "character-1",
     });
 
@@ -168,15 +170,15 @@ describe("persistNormalizedLorebook", () => {
   it("uses platform plus external ID as identity and never title alone", async () => {
     const db = databaseMock();
     const sameTitle = "Shared title";
-    await persistNormalizedLorebook({ ...lorebook([]), externalId: "source-one", title: sameTitle }, { client: db.client });
-    await persistNormalizedLorebook({ ...lorebook([]), externalId: "source-two", title: sameTitle }, { client: db.client });
+    await persistNormalizedLorebook({ ...lorebook([]), externalId: "source-one", title: sameTitle }, { principal: TEST_ADMIN_PRINCIPAL, client: db.client });
+    await persistNormalizedLorebook({ ...lorebook([]), externalId: "source-two", title: sameTitle }, { principal: TEST_ADMIN_PRINCIPAL, client: db.client });
     await persistNormalizedLorebook({
       ...lorebook([]),
       externalId: "source-one",
       platform: "DATACAT",
       title: sameTitle,
       sourceUrl: "https://datacat.run/characters/recent/janitor/source-one",
-    }, { client: db.client });
+    }, { principal: TEST_ADMIN_PRINCIPAL, client: db.client });
 
     expect(db.lorebookUpsert.mock.calls.map(([args]) => args.where)).toEqual([
       { sourcePlatform_externalId: { sourcePlatform: "JANITOR_AI", externalId: "source-one" } },
@@ -188,7 +190,7 @@ describe("persistNormalizedLorebook", () => {
   it("synchronizes an empty import without affecting unrelated lorebooks", async () => {
     const db = databaseMock();
     db.entries.set("lorebook-1:stale", { content: "Stale" });
-    await persistNormalizedLorebook(lorebook([]), { client: db.client });
+    await persistNormalizedLorebook(lorebook([]), { principal: TEST_ADMIN_PRINCIPAL, client: db.client });
     expect(db.entryDeleteMany).toHaveBeenCalledWith({ where: { lorebookId: "lorebook-1" } });
     expect(db.entries.has("lorebook-1:stale")).toBe(false);
     expect(db.entries.has("unrelated:keep")).toBe(true);

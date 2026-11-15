@@ -1,3 +1,4 @@
+import { importJson } from "../../../../../../src/lib/importers/presentation";
 import { prisma } from "@/lib/prisma";
 import { getAuthenticatedUserApiSession, requireUserApiSession } from "@/src/lib/auth";
 import {
@@ -14,7 +15,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   try {
     const session = await getAuthenticatedUserApiSession(request);
     if (!session) return Response.json({ error: { code: "AUTH_REQUIRED", message: "Authentication required." } }, { status: 401 });
-    return Response.json(fallbackReviewStore.detail(session.sessionId, (await context.params).id));
+    return await importJson(fallbackReviewStore.detail(session.sessionId, (await context.params).id), session.principal);
   } catch (error) {
     return importErrorResponse(error);
   }
@@ -32,7 +33,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       await readJson(request),
       { client: prisma },
     );
-    return Response.json(created, { status: 201 });
+    return await importJson(created, session.principal, { status: 201 });
   } catch (error) {
     return importErrorResponse(error);
   }

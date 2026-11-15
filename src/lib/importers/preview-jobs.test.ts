@@ -134,7 +134,7 @@ describe("immutable import preview jobs", () => {
     });
   });
 
-  it("compensates by deleting unreferenced final artwork and emits IMPORT_FAILED notification on failure", async () => {
+  it("retains promoted artwork on failure and emits IMPORT_FAILED notification", async () => {
     const database = fakeDatabase();
     const { store, binding } = artworkStore();
     await createImportPreviewJob("session-a", character("Failing Job"), "artifact-upload", {
@@ -150,7 +150,7 @@ describe("immutable import preview jobs", () => {
       now: NOW,
     })).rejects.toThrow("Database write failed");
 
-    expect(store.deleteFinal).toHaveBeenCalledWith(`artwork/sha256/${binding.sha256}.png`);
+    expect(store.deleteFinal).not.toHaveBeenCalled();
     expect(mocks.notifySession).toHaveBeenCalledWith(
       "session-a",
       expect.objectContaining({
@@ -282,7 +282,7 @@ describe("immutable import preview jobs", () => {
     expect(mocks.persist).not.toHaveBeenCalled();
   });
 
-  it("compensates and deletes a newly promoted final object when the database transaction fails", async () => {
+  it("retains a newly promoted final object and rolls back preview consumption on failure", async () => {
     const database = fakeDatabase();
     const artwork = artworkStore();
     await createImportPreviewJob("session-a", character("Failed save"), "artifact-upload", {
@@ -294,8 +294,11 @@ describe("immutable import preview jobs", () => {
       client: database.client, now: NOW, artworkStore: artwork.store,
     })).rejects.toThrow("database rollback");
     expect(artwork.store.promotePending).toHaveBeenCalledTimes(1);
-    expect(artwork.store.deleteFinal).toHaveBeenCalledWith(`artwork/sha256/${artwork.binding.sha256}.png`);
+    expect(artwork.store.deleteFinal).not.toHaveBeenCalled();
     expect(artwork.store.deletePending).not.toHaveBeenCalled();
+    expect(database.row?.consumedAt).toBeNull();
+    expect(database.row?.savedCharacterId).toBeNull();
+    expect(database.artworkUpserts).toHaveLength(0);
   });
 
   it("loads an exact session-owned Companion review without retrieving upstream", async () => {
@@ -369,6 +372,7 @@ function fakeDatabase() {
     artworkUpserts: Array<{ create: Record<string, unknown> }>;
   } = { row: null, deleteCount: 0, lastDeleteWhere: null, artworkUpserts: [] };
   const tx = {
+    userSession: { findUnique: vi.fn(async () => ({ userId: PRINCIPAL.userId, expiresAt: new Date(NOW.getTime() + 86400000), user: { accessStatus: "ACTIVE" } })) },
     importPreviewJob: {
       findMany: vi.fn(async () => []),
       create: vi.fn(async ({ data }: { data: Omit<Row, "id" | "consumedAt" | "savedCharacterId"> }) => {
@@ -408,13 +412,17 @@ function fakeDatabase() {
     blockedCreator: { findMany: vi.fn(async () => []) },
     characterSource: { findUnique: vi.fn(async () => null) },
     character: { findMany: vi.fn(async () => []) },
-    $transaction: vi.fn(async (callback: (value: typeof tx) => unknown) => callback(tx)),
+    $transaction: vi.fn(async (callback: (value: typeof tx) => unknown) => {
+      const snapshot = structuredClone({ row: state.row, artworkUpserts: state.artworkUpserts });
+      try { return await callback(tx); }
+      catch (error) { Object.assign(state, snapshot); throw error; }
+    }),
   };
   return Object.assign(state, { client: client as never });
 }
 
 function artworkStore(): { binding: PendingArtworkBinding; bytes: Uint8Array; store: ArtworkObjectStore & Record<string, ReturnType<typeof vi.fn>> } {
-  const bytes = Uint8Array.of(137, 80, 78, 71);
+  const bytes = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4);
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   const binding: PendingArtworkBinding = {
     sha256,

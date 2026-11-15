@@ -1,3 +1,4 @@
+import { importJson } from "../../../../../src/lib/importers/presentation";
 import { getAuthenticatedUserApiSession, requireUserApiSession } from "@/src/lib/auth";
 import { bridgeErrorResponse, cancelBridgeJob, getBridgeJob } from "@/src/lib/bridge";
 
@@ -7,7 +8,7 @@ export async function GET(request: Request, context: RouteContext<"/api/bridge/j
   const session = await getAuthenticatedUserApiSession(request);
   if (!session) return Response.json({ error: "Authentication required." }, { status: 401 });
   try {
-    return Response.json({ job: await getBridgeJob(session.sessionId, (await context.params).id) });
+    return await importJson({ job: await getBridgeJob(session.sessionId, (await context.params).id) }, session.principal);
   } catch (error) {
     return bridgeErrorResponse(error);
   }
