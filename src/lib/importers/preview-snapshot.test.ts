@@ -1,28 +1,76 @@
 import { describe, expect, it } from "vitest";
 import { createImportPreviewSnapshot, ImportPreviewSnapshotError, restoreImportPreviewSnapshot } from "./preview-snapshot";
+import type { PendingArtworkBinding } from "../artwork/types";
 import type { NormalizedCharacter } from "./types";
 
-const binding = {
+const pngBinding: PendingArtworkBinding = {
   sha256: "a".repeat(64),
-  mediaType: "image/png" as const,
+  mediaType: "image/png",
   byteLength: 42,
   width: 10,
   height: 20,
-  pendingKey: "pending-artwork/1780000000000/aaaaaaaaaaaaaaaaaaaaaaaa/00000000-0000-4000-8000-000000000000.png",
+  pendingKey: "pending-artwork/1788224400000/aaaaaaaaaaaaaaaaaaaaaaaa/00000000-0000-4000-8000-000000000000.png",
   expiresAt: "2026-09-01T01:00:00.000Z",
 };
 
+const webpBinding: PendingArtworkBinding = {
+  ...pngBinding,
+  sha256: "b".repeat(64),
+  mediaType: "image/webp",
+  byteLength: 84,
+  pendingKey: "pending-artwork/1788224400000/bbbbbbbbbbbbbbbbbbbbbbbb/00000000-0000-4000-8000-000000000001.webp",
+};
+
 describe("immutable artwork preview snapshot", () => {
-  it("binds only safe artwork metadata and restores the same digest", () => {
-    const snapshot = createImportPreviewSnapshot(character(), binding);
-    expect(snapshot).toMatchObject({ version: 2, artwork: binding });
+  it("round-trips PNG artwork metadata without changing existing behavior", () => {
+    const snapshot = createImportPreviewSnapshot(character(), pngBinding);
+    expect(snapshot).toMatchObject({ version: 2, artwork: pngBinding });
     expect(JSON.stringify(snapshot)).not.toContain("filesystem");
-    expect(restoreImportPreviewSnapshot(snapshot).artwork).toEqual(binding);
+    expect(restoreImportPreviewSnapshot(snapshot).artwork).toEqual(pngBinding);
+  });
+
+  it("round-trips WebP pending artwork with its digest, dimensions, and byte length", () => {
+    const snapshot = createImportPreviewSnapshot(character(), webpBinding);
+    expect(restoreImportPreviewSnapshot(snapshot).artwork).toEqual(webpBinding);
+  });
+
+  it.each([
+    ["image/png", webpBinding.pendingKey],
+    ["image/webp", pngBinding.pendingKey],
+  ] as const)("rejects a %s binding whose pending key has the wrong extension", (mediaType, pendingKey) => {
+    const snapshot = createImportPreviewSnapshot(character(), { ...pngBinding, mediaType, pendingKey });
+    expect(() => restoreImportPreviewSnapshot(snapshot)).toThrow(ImportPreviewSnapshotError);
   });
 
   it("rejects a client-shaped replacement binding with an invalid digest", () => {
-    const snapshot = createImportPreviewSnapshot(character(), binding) as unknown as { artwork: { sha256: string } };
+    const snapshot = createImportPreviewSnapshot(character(), pngBinding) as unknown as { artwork: { sha256: string } };
     snapshot.artwork.sha256 = "digest-b";
+    expect(() => restoreImportPreviewSnapshot(snapshot)).toThrow(ImportPreviewSnapshotError);
+  });
+
+  it.each([
+    { field: "mediaType", value: "image/jpeg" },
+    { field: "byteLength", value: 0 },
+    { field: "byteLength", value: 32 * 1024 * 1024 + 1 },
+    { field: "width", value: 16_385 },
+    { field: "height", value: 0 },
+    { field: "expiresAt", value: "not-a-date" },
+    { field: "expiresAt", value: "2026-09-01T02:00:00.000Z" },
+    { field: "pendingKey", value: "pending-artwork/invalid.webp" },
+  ])("rejects malformed or unsupported artwork metadata: $field", ({ field, value }) => {
+    const snapshot = createImportPreviewSnapshot(character(), webpBinding) as unknown as {
+      artwork: Record<string, unknown>;
+    };
+    snapshot.artwork[field] = value;
+    expect(() => restoreImportPreviewSnapshot(snapshot)).toThrow(ImportPreviewSnapshotError);
+  });
+
+  it("rejects artwork whose decoded-pixel metadata exceeds the supported limit", () => {
+    const snapshot = createImportPreviewSnapshot(character(), {
+      ...webpBinding,
+      width: 8_192,
+      height: 8_192,
+    });
     expect(() => restoreImportPreviewSnapshot(snapshot)).toThrow(ImportPreviewSnapshotError);
   });
 

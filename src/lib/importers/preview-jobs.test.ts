@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { ArtworkObjectStore, PendingArtworkBinding } from "../artwork";
+import type { ArtworkMediaType, ArtworkObjectStore, PendingArtworkBinding } from "../artwork";
 import type { NormalizedCharacter } from "./types";
 
 const mocks = vi.hoisted(() => ({
@@ -256,6 +256,45 @@ describe("immutable import preview jobs", () => {
     expect(store.deletePending).toHaveBeenCalledWith(binding.pendingKey);
   });
 
+  it("restores and saves WebP pending artwork while preserving the digest used by version history", async () => {
+    const database = fakeDatabase();
+    const { binding, bytes, store } = artworkStore("image/webp");
+    const created = await createImportPreviewJob("session-a", character("WebP artwork card"), "artifact-upload", {
+      client: database.client,
+      now: NOW,
+      artwork: binding,
+    });
+
+    expect(created.preview.artwork).toMatchObject({
+      mediaType: "image/webp",
+      sha256: binding.sha256,
+      byteLength: bytes.byteLength,
+    });
+
+    await saveImportPreviewJob("session-a", PRINCIPAL, JOB_ID, {
+      client: database.client,
+      now: NOW,
+      artworkStore: store,
+    });
+
+    expect(store.readPending).toHaveBeenCalledWith(binding);
+    expect(store.promotePending).toHaveBeenCalledWith(binding);
+    expect(database.artworkUpserts[0]).toMatchObject({
+      create: {
+        sha256: binding.sha256,
+        mediaType: "image/webp",
+        byteLength: bytes.byteLength,
+        storageKey: `artwork/sha256/${binding.sha256}.webp`,
+      },
+    });
+    expect(mocks.persist).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ name: "WebP artwork card" }),
+      expect.objectContaining({ artworkSha256: binding.sha256 }),
+    );
+    expect(store.deletePending).toHaveBeenCalledWith(binding.pendingKey);
+  });
+
   it("does not enter the database transaction when prepared artwork is missing or changed", async () => {
     const missingDatabase = fakeDatabase();
     const missing = artworkStore();
@@ -421,22 +460,29 @@ function fakeDatabase() {
   return Object.assign(state, { client: client as never });
 }
 
-function artworkStore(): { binding: PendingArtworkBinding; bytes: Uint8Array; store: ArtworkObjectStore & Record<string, ReturnType<typeof vi.fn>> } {
-  const bytes = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4);
+function artworkStore(mediaType: ArtworkMediaType = "image/png"): {
+  binding: PendingArtworkBinding;
+  bytes: Uint8Array;
+  store: ArtworkObjectStore & Record<string, ReturnType<typeof vi.fn>>;
+} {
+  const bytes = mediaType === "image/png"
+    ? Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4)
+    : Uint8Array.of(82, 73, 70, 70, 4, 0, 0, 0, 87, 69, 66, 80);
   const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const extension = mediaType === "image/png" ? "png" : "webp";
   const binding: PendingArtworkBinding = {
     sha256,
-    mediaType: "image/png",
+    mediaType,
     byteLength: bytes.byteLength,
     width: 1,
     height: 1,
-    pendingKey: `pending-artwork/${NOW.getTime() + 60 * 60 * 1_000}/aaaaaaaaaaaaaaaaaaaaaaaa/00000000-0000-4000-8000-000000000000.png`,
+    pendingKey: `pending-artwork/${NOW.getTime() + 60 * 60 * 1_000}/aaaaaaaaaaaaaaaaaaaaaaaa/00000000-0000-4000-8000-000000000000.${extension}`,
     expiresAt: new Date(NOW.getTime() + 60 * 60 * 1_000).toISOString(),
   };
   const store = {
     putPending: vi.fn(),
     readPending: vi.fn(async () => bytes),
-    promotePending: vi.fn(async () => ({ ...binding, storageKey: `artwork/sha256/${sha256}.png`, created: true })),
+    promotePending: vi.fn(async () => ({ ...binding, storageKey: `artwork/sha256/${sha256}.${extension}`, created: true })),
     readFinal: vi.fn(),
     deletePending: vi.fn(async () => undefined),
     deleteFinal: vi.fn(async () => undefined),
