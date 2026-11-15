@@ -6,6 +6,9 @@ import {
   DEFAULT_SUPABASE_ARTWORK_BUCKET,
   readSupabaseCredentials,
 } from "../artwork/supabase-store";
+import { finalArtworkStorageKey } from "../artwork/local-store";
+import { artworkFileExtension, isArtworkMediaType, validateStoredArtwork } from "../artwork/validation";
+import { ARTIFACT_LIMITS } from "../importers/artifacts/limits";
 import type {
   ArchiveHealthStatus,
   BackupManifest,
@@ -117,9 +120,9 @@ export async function getArchiveHealth(options?: {
       storageObjects = items.length;
 
       // Check all artwork assets against listed storage file names
-      const allAssets = await prisma.artworkAsset.findMany({ select: { sha256: true } });
+      const allAssets = await prisma.artworkAsset.findMany({ select: { sha256: true, storageKey: true } });
       for (const asset of allAssets) {
-        const expectedFile = `${asset.sha256}.png`;
+        const expectedFile = asset.storageKey.slice("artwork/sha256/".length);
         if (!storageFileNames.has(expectedFile)) {
           storageMismatch.push(asset.sha256);
         }
@@ -250,7 +253,7 @@ export function validateBackupManifest(raw: unknown): ValidationResult {
     if (typeof manifest.database.bytes !== "number" || manifest.database.bytes <= 0) {
       errors.push("Invalid database dump bytes: must be a positive integer");
     }
-    if (!manifest.database.fileName || typeof manifest.database.fileName !== "string") {
+    if (!manifest.database.fileName || typeof manifest.database.fileName !== "string" || !isSafeManifestPath(manifest.database.fileName)) {
       errors.push("Missing or invalid database fileName");
     }
     if (!manifest.database.tableCounts || typeof manifest.database.tableCounts !== "object") {
@@ -272,15 +275,27 @@ export function validateBackupManifest(raw: unknown): ValidationResult {
       }
 
       let computedTotalBytes = 0;
+      const seenDigests = new Set<string>();
+      const seenFiles = new Set<string>();
       for (let i = 0; i < manifest.artwork.objects.length; i++) {
         const obj = manifest.artwork.objects[i];
         if (!obj.sha256 || !/^[a-f0-9]{64}$/i.test(obj.sha256)) {
           errors.push(`Invalid SHA-256 for artwork item [${i}]: ${obj.sha256}`);
         }
-        if (!obj.storageKey || !obj.storageKey.startsWith("artwork/sha256/")) {
+        if (!isArtworkMediaType(obj.mime)) {
+          errors.push(`Invalid MIME type for artwork item [${i}]: ${obj.mime}`);
+        }
+        const extension = isArtworkMediaType(obj.mime) ? artworkFileExtension(obj.mime) : null;
+        const expectedStorageKey = extension && /^[a-f0-9]{64}$/i.test(obj.sha256 ?? "")
+          ? finalArtworkStorageKey(obj.sha256.toLowerCase(), obj.mime)
+          : null;
+        if (!obj.storageKey || obj.storageKey !== expectedStorageKey) {
           errors.push(`Invalid storageKey for artwork item [${i}]: ${obj.storageKey}`);
         }
-        if (!obj.fileName || typeof obj.fileName !== "string") {
+        const expectedFileName = extension && /^[a-f0-9]{64}$/i.test(obj.sha256 ?? "")
+          ? `artwork/${obj.sha256.toLowerCase()}.${extension}`
+          : null;
+        if (!obj.fileName || typeof obj.fileName !== "string" || !isSafeManifestPath(obj.fileName) || obj.fileName !== expectedFileName) {
           errors.push(`Missing fileName for artwork item [${i}]`);
         }
         if (typeof obj.bytes !== "number" || obj.bytes <= 0) {
@@ -288,6 +303,20 @@ export function validateBackupManifest(raw: unknown): ValidationResult {
         } else {
           computedTotalBytes += obj.bytes;
         }
+        if (obj.width !== undefined && (!Number.isSafeInteger(obj.width) || obj.width <= 0 || obj.width > ARTIFACT_LIMITS.artworkDimension)) {
+          errors.push(`Invalid width for artwork item [${i}]: ${obj.width}`);
+        }
+        if (obj.height !== undefined && (!Number.isSafeInteger(obj.height) || obj.height <= 0 || obj.height > ARTIFACT_LIMITS.artworkDimension)) {
+          errors.push(`Invalid height for artwork item [${i}]: ${obj.height}`);
+        }
+        if (obj.width !== undefined && obj.height !== undefined && obj.width * obj.height > ARTIFACT_LIMITS.artworkMaxPixels) {
+          errors.push(`Invalid decoded pixel count for artwork item [${i}]`);
+        }
+        const normalizedDigest = typeof obj.sha256 === "string" ? obj.sha256.toLowerCase() : "";
+        if (seenDigests.has(normalizedDigest)) errors.push(`Duplicate SHA-256 for artwork item [${i}]: ${obj.sha256}`);
+        if (typeof obj.fileName === "string" && seenFiles.has(obj.fileName)) errors.push(`Duplicate fileName for artwork item [${i}]: ${obj.fileName}`);
+        seenDigests.add(normalizedDigest);
+        if (typeof obj.fileName === "string") seenFiles.add(obj.fileName);
       }
 
       if (manifest.artwork.totalBytes !== computedTotalBytes) {
@@ -396,9 +425,20 @@ export async function verifyBackupDirectory(backupDir: string): Promise<Validati
           `Artwork [${obj.sha256}] content SHA-256 mismatch: expected ${obj.sha256}, computed ${fileHash}`,
         );
       }
+      await validateStoredArtwork(fileBytes, {
+        sha256: obj.sha256.toLowerCase(),
+        mediaType: obj.mime,
+        byteLength: obj.bytes,
+        width: obj.width,
+        height: obj.height,
+      });
       partsForDigest.push({ relativePath: obj.fileName.replace(/\\/g, "/"), sha256: fileHash });
-    } catch {
-      errors.push(`Missing artwork file: ${obj.fileName}`);
+    } catch (error) {
+      if (error && typeof error === "object" && "code" in error && (error as { code?: string }).code === "ENOENT") {
+        errors.push(`Missing artwork file: ${obj.fileName}`);
+      } else {
+        errors.push(`Invalid artwork file ${obj.fileName}: ${error instanceof Error ? error.message : String(error)}`);
+      }
     }
   }
 
@@ -448,4 +488,10 @@ export async function verifyBackupDirectory(backupDir: string): Promise<Validati
       tables: manifest.database.tableCounts,
     },
   };
+}
+
+function isSafeManifestPath(value: string): boolean {
+  if (!value || value.includes("\\") || value.includes("\0") || path.isAbsolute(value)) return false;
+  const parts = value.split("/");
+  return parts.every((part) => part.length > 0 && part !== "." && part !== "..");
 }

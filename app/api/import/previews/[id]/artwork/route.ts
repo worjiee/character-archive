@@ -15,7 +15,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     const binding = await getImportPreviewArtworkBinding(session.sessionId, (await context.params).id, { client: prisma });
     const bytes = await readPreparedArtwork(binding);
     if (!bytes) return new Response(null, { status: 404 });
-    return artworkResponse(bytes, { etag: binding.sha256, pending: true, request });
+    return artworkResponse(bytes, { etag: binding.sha256, mediaType: binding.mediaType, pending: true, request });
   } catch (error) {
     return importErrorResponse(error, true);
   }

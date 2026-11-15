@@ -39,14 +39,14 @@ describe("local artwork object-store provider", () => {
 
   it("fails integrity verification when pending bytes are changed after preview", async () => {
     const store = await localStore();
-    const bytes = Uint8Array.of(1, 2, 3, 4);
+    const bytes = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4);
     const binding = await store.putPending({
       userSessionId: "session-a",
       bytes,
       metadata: metadataFor(bytes),
       expiresAt: new Date(Date.now() + 60_000),
     });
-    await writeFile(path.join(store.root, ...binding.pendingKey.split("/")), Uint8Array.of(4, 3, 2, 1));
+    await writeFile(path.join(store.root, ...binding.pendingKey.split("/")), Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10, 4, 3, 2, 1));
 
     await expect(store.readPending(binding)).rejects.toBeInstanceOf(ArtworkStorageError);
     await expect(store.promotePending(binding)).rejects.toBeInstanceOf(ArtworkStorageError);
@@ -55,7 +55,7 @@ describe("local artwork object-store provider", () => {
 
   it("cleans expired pending objects with a strict per-run bound", async () => {
     const store = await localStore();
-    const bytes = Uint8Array.of(9);
+    const bytes = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10, 9);
     const metadata = metadataFor(bytes);
     const future = new Date(Date.now() + 60_000);
     const bindings = await Promise.all(Array.from({ length: 3 }, (_, index) =>

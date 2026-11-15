@@ -1,10 +1,12 @@
 export const ARTWORK_MEDIA_TYPE = "image/png" as const;
+export const ARTWORK_MEDIA_TYPES = [ARTWORK_MEDIA_TYPE, "image/webp"] as const;
+export type ArtworkMediaType = (typeof ARTWORK_MEDIA_TYPES)[number];
 export const PENDING_ARTWORK_TTL_MS = 24 * 60 * 60 * 1_000;
 export const ARTWORK_SHA256_PATTERN = /^[0-9a-f]{64}$/;
 
 export interface ArtworkMetadata {
   sha256: string;
-  mediaType: typeof ARTWORK_MEDIA_TYPE;
+  mediaType: ArtworkMediaType;
   byteLength: number;
   width: number;
   height: number;
@@ -40,7 +42,7 @@ export interface SafeArtworkPreview {
   available: true;
   url: string;
   sha256: string;
-  mediaType: typeof ARTWORK_MEDIA_TYPE;
+  mediaType: ArtworkMediaType;
   byteLength: number;
   width: number;
   height: number;

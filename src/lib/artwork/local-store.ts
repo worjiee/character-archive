@@ -9,6 +9,9 @@ import {
   type PendingArtworkBinding,
   type PromotedArtwork,
 } from "./types";
+import { artworkFileExtension, detectArtworkMediaType } from "./validation";
+import type { ArtworkMediaType } from "./types";
+import { ARTIFACT_LIMITS } from "../importers/artifacts/limits";
 
 export const PENDING_ARTWORK_PREFIX = "pending-artwork";
 export const FINAL_ARTWORK_PREFIX = "artwork/sha256";
@@ -33,7 +36,8 @@ export class LocalArtworkObjectStore implements ArtworkObjectStore {
       throw new ArtworkStorageError("Pending artwork expiry must be in the future.");
     }
     const sessionScope = createHash("sha256").update(input.userSessionId, "utf8").digest("hex").slice(0, 24);
-    const pendingKey = `${PENDING_ARTWORK_PREFIX}/${input.expiresAt.getTime()}/${sessionScope}/${randomUUID()}.png`;
+    const extension = artworkFileExtension(input.metadata.mediaType);
+    const pendingKey = `${PENDING_ARTWORK_PREFIX}/${input.expiresAt.getTime()}/${sessionScope}/${randomUUID()}.${extension}`;
     const target = this.resolveKey(pendingKey, "pending");
     await mkdir(path.dirname(target), { recursive: true });
     await writeFile(target, input.bytes, { flag: "wx" });
@@ -55,7 +59,7 @@ export class LocalArtworkObjectStore implements ArtworkObjectStore {
   async promotePending(binding: PendingArtworkBinding): Promise<PromotedArtwork> {
     const bytes = await this.readPending(binding);
     if (!bytes) throw new ArtworkStorageError("Prepared artwork is unavailable or expired.");
-    const storageKey = finalArtworkStorageKey(binding.sha256);
+    const storageKey = finalArtworkStorageKey(binding.sha256, binding.mediaType);
     const target = this.resolveKey(storageKey, "final");
     await mkdir(path.dirname(target), { recursive: true });
     const temporary = `${target}.${randomUUID()}.tmp`;
@@ -73,6 +77,9 @@ export class LocalArtworkObjectStore implements ArtworkObjectStore {
     }
     const finalBytes = new Uint8Array(await readFile(target));
     assertMetadataMatchesBytes(finalBytes, binding);
+    if (!Buffer.from(finalBytes).equals(Buffer.from(bytes))) {
+      throw new ArtworkStorageError("Existing artwork object conflicts with the prepared bytes.");
+    }
     return { ...metadataOf(binding), storageKey, created };
   }
 
@@ -155,16 +162,16 @@ export class ArtworkStorageError extends Error {
   }
 }
 
-export function finalArtworkStorageKey(sha256: string): string {
+export function finalArtworkStorageKey(sha256: string, mediaType: ArtworkMediaType = "image/png"): string {
   if (!ARTWORK_SHA256_PATTERN.test(sha256)) throw new ArtworkStorageError("Artwork SHA-256 is invalid.");
-  return `${FINAL_ARTWORK_PREFIX}/${sha256}.png`;
+  return `${FINAL_ARTWORK_PREFIX}/${sha256}.${artworkFileExtension(mediaType)}`;
 }
 
 export function assertPendingArtworkStorageKey(key: string): void {
   if (key.includes("\\") || key.includes("\0") || key.startsWith("/") || key.split("/").some((part) => !part || part === "." || part === "..")) {
     throw new ArtworkStorageError("Artwork storage key is invalid.");
   }
-  if (!new RegExp(`^${PENDING_ARTWORK_PREFIX}/\\d{13}/[0-9a-f]{24}/[0-9a-f-]{36}\\.png$`).test(key)) {
+  if (!new RegExp(`^${PENDING_ARTWORK_PREFIX}/\\d{13}/[0-9a-f]{24}/[0-9a-f-]{36}\\.(?:png|webp)$`).test(key)) {
     throw new ArtworkStorageError("Pending artwork key is invalid.");
   }
 }
@@ -173,14 +180,27 @@ export function assertFinalArtworkStorageKey(key: string): void {
   if (key.includes("\\") || key.includes("\0") || key.startsWith("/") || key.split("/").some((part) => !part || part === "." || part === "..")) {
     throw new ArtworkStorageError("Artwork storage key is invalid.");
   }
-  if (!new RegExp(`^${FINAL_ARTWORK_PREFIX}/[0-9a-f]{64}\\.png$`).test(key)) {
+  if (!new RegExp(`^${FINAL_ARTWORK_PREFIX}/[0-9a-f]{64}\\.(?:png|webp)$`).test(key)) {
     throw new ArtworkStorageError("Final artwork key is invalid.");
   }
 }
 
 export function assertMetadataMatchesBytes(bytes: Uint8Array, metadata: ArtworkMetadata): void {
-  if (!ARTWORK_SHA256_PATTERN.test(metadata.sha256) || metadata.mediaType !== "image/png" || metadata.byteLength !== bytes.byteLength) {
+  if (
+    !ARTWORK_SHA256_PATTERN.test(metadata.sha256)
+    || metadata.byteLength !== bytes.byteLength
+    || metadata.byteLength <= 0
+    || metadata.byteLength > ARTIFACT_LIMITS.artworkBytes
+  ) {
     throw new ArtworkStorageError("Artwork metadata does not match the prepared bytes.");
+  }
+  try {
+    if (detectArtworkMediaType(bytes) !== metadata.mediaType) {
+      throw new ArtworkStorageError("Artwork media type does not match the prepared bytes.");
+    }
+  } catch (error) {
+    if (error instanceof ArtworkStorageError) throw error;
+    throw new ArtworkStorageError("Artwork format is invalid or unsupported.");
   }
   const digest = createHash("sha256").update(bytes).digest("hex");
   if (digest !== metadata.sha256) throw new ArtworkStorageError("Artwork digest verification failed.");

@@ -310,7 +310,7 @@ export function BackupRecoveryDashboard({
                 <strong className="text-zinc-200">Ephemeral Exclusion:</strong> Data in <code className="text-zinc-300 font-mono">UserSession</code>, <code className="text-zinc-300 font-mono">ImportPreviewJob</code>, and <code className="text-zinc-300 font-mono">Bridge*</code> tables are excluded by design.
               </li>
               <li>
-                <strong className="text-zinc-200">Content-Addressed Artwork:</strong> Optimized PNGs stored as <code className="text-zinc-300 font-mono">artwork/&lt;sha256&gt;.png</code>. Deduplicated across catalog and Version History.
+                <strong className="text-zinc-200">Content-Addressed Artwork:</strong> Validated PNG or WebP objects stored as <code className="text-zinc-300 font-mono">artwork/sha256/&lt;sha256&gt;.&lt;format&gt;</code>. Deduplicated across catalog and Version History.
               </li>
               <li>
                 <strong className="text-zinc-200">Cryptographic Manifest:</strong> Deterministic <code className="text-zinc-300 font-mono">manifest.json</code> with SHA-256 for every asset and cumulative <code className="text-zinc-300 font-mono">packageDigest</code>.

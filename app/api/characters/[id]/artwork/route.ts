@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { prisma } from "@/lib/prisma";
-import { artworkResponse, getArtworkObjectStore } from "@/src/lib/artwork/index";
+import { artworkResponse, assertMetadataMatchesBytes, finalArtworkStorageKey, getArtworkObjectStore, isArtworkMediaType } from "@/src/lib/artwork/index";
 import { getAuthenticatedUserApiSession, requireUserApiSession, visibleCharacterWhere } from "@/src/lib/auth";
 
 export const runtime = "nodejs";
@@ -17,30 +17,39 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   const record = await prisma.character.findFirst({
     where: { AND: [{ id }, visibleCharacterWhere(session.principal)] },
     select: {
-      artwork: { select: { sha256: true, mediaType: true, byteLength: true, storageKey: true } },
+      artwork: { select: { sha256: true, mediaType: true, byteLength: true, width: true, height: true, storageKey: true } },
     },
   });
   if (!record) return new Response(null, { status: 404 });
 
   let artworkToServe = record.artwork;
   if (requestedSha && requestedSha !== record.artwork?.sha256) {
+    artworkToServe = null;
     const historical = await prisma.characterVersion.findFirst({
       where: { characterId: id, artworkSha256: requestedSha },
-      include: { artwork: { select: { sha256: true, mediaType: true, byteLength: true, storageKey: true } } },
+      include: { artwork: { select: { sha256: true, mediaType: true, byteLength: true, width: true, height: true, storageKey: true } } },
     });
     if (historical?.artwork) {
       artworkToServe = historical.artwork;
     }
   }
 
-  if (!artworkToServe || artworkToServe.mediaType !== "image/png") return new Response(null, { status: 404 });
+  if (!artworkToServe || !isArtworkMediaType(artworkToServe.mediaType)) return new Response(null, { status: 404 });
+  if (artworkToServe.storageKey !== finalArtworkStorageKey(artworkToServe.sha256, artworkToServe.mediaType)) {
+    return new Response(null, { status: 404 });
+  }
   try {
     const bytes = await getArtworkObjectStore().readFinal(artworkToServe.storageKey);
-    if (
-      !bytes || bytes.byteLength !== artworkToServe.byteLength
-      || createHash("sha256").update(bytes).digest("hex") !== artworkToServe.sha256
-    ) return new Response(null, { status: 404 });
-    return artworkResponse(bytes, { etag: artworkToServe.sha256, request });
+    if (!bytes) return new Response(null, { status: 404 });
+    assertMetadataMatchesBytes(bytes, {
+      sha256: artworkToServe.sha256,
+      mediaType: artworkToServe.mediaType,
+      byteLength: artworkToServe.byteLength,
+      width: artworkToServe.width,
+      height: artworkToServe.height,
+    });
+    if (createHash("sha256").update(bytes).digest("hex") !== artworkToServe.sha256) return new Response(null, { status: 404 });
+    return artworkResponse(bytes, { etag: artworkToServe.sha256, mediaType: artworkToServe.mediaType, request });
   } catch (error) {
     console.error("Character artwork read failed", error);
     return new Response(null, { status: 404 });

@@ -8,11 +8,13 @@ import {
   PENDING_ARTWORK_PREFIX,
 } from "./local-store";
 import type {
+  ArtworkMediaType,
   ArtworkMetadata,
   ArtworkObjectStore,
   PendingArtworkBinding,
   PromotedArtwork,
 } from "./types";
+import { artworkFileExtension, isArtworkMediaType } from "./validation";
 
 const MAX_ARTWORK_OBJECT_BYTES = 32 * 1024 * 1024;
 const DEFAULT_CLEANUP_LIMIT = 50;
@@ -26,7 +28,7 @@ export interface SupabaseStorageCredentials {
 
 export interface SupabaseStorageOperations {
   get(bucket: string, pathname: string): Promise<Uint8Array | null>;
-  put(bucket: string, pathname: string, bytes: Uint8Array, options?: { upsert?: boolean }): Promise<void>;
+  put(bucket: string, pathname: string, bytes: Uint8Array, options: { upsert: boolean; contentType: ArtworkMediaType }): Promise<void>;
   head(bucket: string, pathname: string): Promise<{ size: number } | null>;
   delete(bucket: string, pathnames: string[]): Promise<void>;
   list(bucket: string, prefix: string, limit?: number, offset?: number): Promise<Array<{ name: string; id: string }>>;
@@ -51,7 +53,8 @@ const defaultOperations: SupabaseStorageOperations = {
     const buf = await res.arrayBuffer();
     return new Uint8Array(buf);
   },
-  put: async (bucket, pathname, bytes, options = { upsert: true }) => {
+  put: async (bucket, pathname, bytes, options) => {
+    if (!isArtworkMediaType(options.contentType)) throw new ArtworkStorageError("Artwork media type is invalid.");
     const creds = readSupabaseCredentials();
     const url = `${creds.url}/storage/v1/object/${bucket}/${pathname}`;
     const res = await fetch(url, {
@@ -59,7 +62,7 @@ const defaultOperations: SupabaseStorageOperations = {
       headers: {
         Authorization: `Bearer ${creds.serviceRoleKey}`,
         apikey: creds.serviceRoleKey,
-        "Content-Type": "image/png",
+        "Content-Type": options.contentType,
         "x-upsert": options.upsert ? "true" : "false",
       },
       body: Buffer.from(bytes),
@@ -148,8 +151,9 @@ export class SupabaseArtworkObjectStore implements ArtworkObjectStore {
       throw new ArtworkStorageError("Pending artwork expiry must be in the future.");
     }
     const sessionScope = createHash("sha256").update(input.userSessionId, "utf8").digest("hex").slice(0, 24);
-    const pendingKey = `${PENDING_ARTWORK_PREFIX}/${input.expiresAt.getTime()}/${sessionScope}/${randomUUID()}.png`;
-    await this.operations.put(this.bucket, pendingKey, input.bytes, { upsert: false });
+    const extension = artworkFileExtension(input.metadata.mediaType);
+    const pendingKey = `${PENDING_ARTWORK_PREFIX}/${input.expiresAt.getTime()}/${sessionScope}/${randomUUID()}.${extension}`;
+    await this.operations.put(this.bucket, pendingKey, input.bytes, { upsert: false, contentType: input.metadata.mediaType });
     return { ...input.metadata, pendingKey, expiresAt: input.expiresAt.toISOString() };
   }
 
@@ -169,19 +173,24 @@ export class SupabaseArtworkObjectStore implements ArtworkObjectStore {
 
   async putVerifiedFinal(bytes: Uint8Array, metadata: ArtworkMetadata): Promise<PromotedArtwork> {
     assertMetadataMatchesBytes(bytes, metadata);
-    const storageKey = finalArtworkStorageKey(metadata.sha256);
-    const existing = await this.operations.head(this.bucket, storageKey);
-    if (existing && existing.size === metadata.byteLength) {
+    const storageKey = finalArtworkStorageKey(metadata.sha256, metadata.mediaType);
+    const existing = await this.operations.get(this.bucket, storageKey);
+    if (existing) {
+      assertExactArtwork(existing, bytes, metadata);
       return { ...metadataOf(metadata), storageKey, created: false };
     }
     let created = true;
     try {
-      await this.operations.put(this.bucket, storageKey, bytes, { upsert: true });
+      await this.operations.put(this.bucket, storageKey, bytes, { upsert: false, contentType: metadata.mediaType });
     } catch (error) {
-      const raced = await this.operations.head(this.bucket, storageKey);
+      const raced = await this.operations.get(this.bucket, storageKey);
       if (!raced) throw error;
+      assertExactArtwork(raced, bytes, metadata);
       created = false;
     }
+    const persisted = await this.operations.get(this.bucket, storageKey);
+    if (!persisted) throw new ArtworkStorageError("Durable artwork could not be verified after upload.");
+    assertExactArtwork(persisted, bytes, metadata);
     return { ...metadataOf(metadata), storageKey, created };
   }
 
@@ -268,4 +277,11 @@ function metadataOf(value: ArtworkMetadata): ArtworkMetadata {
     width: value.width,
     height: value.height,
   };
+}
+
+function assertExactArtwork(existing: Uint8Array, expected: Uint8Array, metadata: ArtworkMetadata): void {
+  assertMetadataMatchesBytes(existing, metadata);
+  if (!Buffer.from(existing).equals(Buffer.from(expected))) {
+    throw new ArtworkStorageError("Existing artwork object conflicts with the prepared bytes.");
+  }
 }

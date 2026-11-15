@@ -10,6 +10,8 @@ import {
 } from "../src/lib/artwork/supabase-store";
 import { verifyBackupDirectory } from "../src/lib/backup/service";
 import type { BackupManifest } from "../src/lib/backup/types";
+import { isArtworkMediaType } from "../src/lib/artwork/validation";
+import { restoreArtworkObject, type ArtworkRestoreOperations } from "../src/lib/backup/artwork-restore";
 import { checkPgVersion, cleanDatabaseUrlForPgCli, resolvePgTool } from "./backup-archive";
 
 function formatBytes(bytes: number): string {
@@ -239,6 +241,33 @@ export async function runRestore(options?: {
       console.log(`\nSynchronizing ${manifest.artwork.objectCount} artwork objects to storage bucket...`);
       const creds = readSupabaseCredentials();
       const bucket = process.env.SUPABASE_ARTWORK_BUCKET?.trim() || DEFAULT_SUPABASE_ARTWORK_BUCKET;
+      const restoreOperations: ArtworkRestoreOperations = {
+        create: async (storageKey, bytes, mediaType) => {
+          const res = await fetch(`${creds.url}/storage/v1/object/${bucket}/${storageKey}`, {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${creds.serviceRoleKey}`,
+              apikey: creds.serviceRoleKey,
+              "Content-Type": mediaType,
+              "x-upsert": "false",
+            },
+            body: Buffer.from(bytes),
+          });
+          if (res.ok) return "created";
+          if (res.status === 409 || res.status === 400) return "exists";
+          throw new Error(`Could not upload artwork ${storageKey}: HTTP ${res.status}`);
+        },
+        read: async (storageKey) => {
+          const res = await fetch(`${creds.url}/storage/v1/object/authenticated/${bucket}/${storageKey}`, {
+            headers: {
+              Authorization: `Bearer ${creds.serviceRoleKey}`,
+              apikey: creds.serviceRoleKey,
+            },
+            cache: "no-store",
+          });
+          return res.ok ? new Uint8Array(await res.arrayBuffer()) : null;
+        },
+      };
 
       let uploaded = 0;
       for (const obj of manifest.artwork.objects) {
@@ -249,24 +278,9 @@ export async function runRestore(options?: {
         if (fileHash.toLowerCase() !== obj.sha256.toLowerCase()) {
           throw new Error(`Artwork hash mismatch for ${obj.fileName} prior to upload.`);
         }
-
-        const url = `${creds.url}/storage/v1/object/${bucket}/${obj.storageKey}`;
-        const uploadRes = await fetch(url, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${creds.serviceRoleKey}`,
-            apikey: creds.serviceRoleKey,
-            "Content-Type": obj.mime || "image/png",
-            "x-upsert": "false", // Do not overwrite existing objects
-          },
-          body: fileBytes,
-        });
-
-        if (uploadRes.ok || uploadRes.status === 409 || uploadRes.status === 400) {
-          uploaded++;
-        } else {
-          console.warn(`Warning: Could not upload artwork ${obj.storageKey}: HTTP ${uploadRes.status}`);
-        }
+        if (!isArtworkMediaType(obj.mime)) throw new Error(`Unsupported artwork MIME for ${obj.fileName}.`);
+        await restoreArtworkObject(obj, fileBytes, restoreOperations);
+        uploaded++;
       }
       console.log(`Artwork synchronization finished: ${uploaded}/${manifest.artwork.objectCount} verified in bucket.`);
     } else {

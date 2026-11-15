@@ -5,13 +5,15 @@ import { readVercelBlobCredentials, VercelBlobArtworkObjectStore, type VercelBlo
 
 class MemoryBlobOperations implements VercelBlobOperations {
   readonly objects = new Map<string, Uint8Array>();
+  readonly contentTypes = new Map<string, string>();
   readonly options: Record<string, unknown>[] = [];
 
   async put(pathname: string, bytes: Uint8Array, options: Record<string, unknown>) {
     this.options.push(options);
     if (this.objects.has(pathname) && options.allowOverwrite !== true) throw new Error("already exists");
     this.objects.set(pathname, new Uint8Array(bytes));
-    return { pathname, size: bytes.byteLength, contentType: "image/png" };
+    this.contentTypes.set(pathname, String(options.contentType));
+    return { pathname, size: bytes.byteLength, contentType: String(options.contentType) };
   }
 
   async get(pathname: string) {
@@ -20,7 +22,7 @@ class MemoryBlobOperations implements VercelBlobOperations {
     return {
       statusCode: 200 as const,
       stream: streamOf(bytes),
-      blob: { pathname, size: bytes.byteLength, contentType: "image/png" },
+      blob: { pathname, size: bytes.byteLength, contentType: this.contentTypes.get(pathname) ?? "image/png" },
     };
   }
 
@@ -31,7 +33,7 @@ class MemoryBlobOperations implements VercelBlobOperations {
       error.name = "BlobNotFoundError";
       throw error;
     }
-    return { pathname, size: bytes.byteLength, contentType: "image/png" };
+    return { pathname, size: bytes.byteLength, contentType: this.contentTypes.get(pathname) ?? "image/png" };
   }
 
   async list(options: Record<string, unknown>) {
@@ -98,14 +100,14 @@ describe("Vercel Blob artwork object-store provider", () => {
   it("rejects tampered pending objects and bounded oversized reads", async () => {
     const operations = new MemoryBlobOperations();
     const store = new VercelBlobArtworkObjectStore({ token: "test-token" }, operations);
-    const bytes = Uint8Array.of(1, 2, 3, 4);
+    const bytes = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4);
     const binding = await store.putPending({
       userSessionId: "session-a",
       bytes,
       metadata: metadataFor(bytes),
       expiresAt: new Date(Date.now() + 60_000),
     });
-    operations.objects.set(binding.pendingKey, Uint8Array.of(4, 3, 2, 1));
+    operations.objects.set(binding.pendingKey, Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10, 4, 3, 2, 1));
     await expect(store.readPending(binding)).rejects.toBeInstanceOf(ArtworkStorageError);
 
     const key = finalArtworkStorageKey(binding.sha256);
@@ -116,7 +118,7 @@ describe("Vercel Blob artwork object-store provider", () => {
   it("cleans only expired pending objects up to the per-run limit", async () => {
     const operations = new MemoryBlobOperations();
     const store = new VercelBlobArtworkObjectStore({ token: "test-token" }, operations);
-    const bytes = Uint8Array.of(1);
+    const bytes = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10, 1);
     const metadata = metadataFor(bytes);
     const future = new Date(Date.now() + 60_000);
     const bindings = await Promise.all(Array.from({ length: 3 }, (_, index) =>

@@ -14,6 +14,8 @@ import type {
   PendingArtworkBinding,
   PromotedArtwork,
 } from "./types";
+import { artworkFileExtension, isArtworkMediaType } from "./validation";
+import type { ArtworkMediaType } from "./types";
 
 const MAX_ARTWORK_OBJECT_BYTES = 32 * 1024 * 1024;
 const DEFAULT_CLEANUP_LIMIT = 50;
@@ -77,8 +79,9 @@ export class VercelBlobArtworkObjectStore implements ArtworkObjectStore {
       throw new ArtworkStorageError("Pending artwork expiry must be in the future.");
     }
     const sessionScope = createHash("sha256").update(input.userSessionId, "utf8").digest("hex").slice(0, 24);
-    const pendingKey = `${PENDING_ARTWORK_PREFIX}/${input.expiresAt.getTime()}/${sessionScope}/${randomUUID()}.png`;
-    await this.operations.put(pendingKey, input.bytes, this.writeOptions(false, 60));
+    const extension = artworkFileExtension(input.metadata.mediaType);
+    const pendingKey = `${PENDING_ARTWORK_PREFIX}/${input.expiresAt.getTime()}/${sessionScope}/${randomUUID()}.${extension}`;
+    await this.operations.put(pendingKey, input.bytes, this.writeOptions(false, 60, input.metadata.mediaType));
     return { ...input.metadata, pendingKey, expiresAt: input.expiresAt.toISOString() };
   }
 
@@ -98,24 +101,33 @@ export class VercelBlobArtworkObjectStore implements ArtworkObjectStore {
 
   async putVerifiedFinal(bytes: Uint8Array, metadata: ArtworkMetadata): Promise<PromotedArtwork> {
     assertMetadataMatchesBytes(bytes, metadata);
-    const storageKey = finalArtworkStorageKey(metadata.sha256);
+    const storageKey = finalArtworkStorageKey(metadata.sha256, metadata.mediaType);
     const existing = await this.readFinal(storageKey);
     if (existing) {
       assertMetadataMatchesBytes(existing, metadata);
+      if (!Buffer.from(existing).equals(Buffer.from(bytes))) {
+        throw new ArtworkStorageError("Existing artwork object conflicts with the prepared bytes.");
+      }
       return { ...metadataOf(metadata), storageKey, created: false };
     }
     let created = true;
     try {
-      await this.operations.put(storageKey, bytes, this.writeOptions(false, 31_536_000));
+      await this.operations.put(storageKey, bytes, this.writeOptions(false, 31_536_000, metadata.mediaType));
     } catch (error) {
       const raced = await this.readFinal(storageKey);
       if (!raced) throw error;
       assertMetadataMatchesBytes(raced, metadata);
+      if (!Buffer.from(raced).equals(Buffer.from(bytes))) {
+        throw new ArtworkStorageError("Existing artwork object conflicts with the prepared bytes.");
+      }
       created = false;
     }
     const persisted = await this.readFinal(storageKey);
     if (!persisted) throw new ArtworkStorageError("Durable artwork could not be verified after upload.");
     assertMetadataMatchesBytes(persisted, metadata);
+    if (!Buffer.from(persisted).equals(Buffer.from(bytes))) {
+      throw new ArtworkStorageError("Persisted artwork object conflicts with the prepared bytes.");
+    }
     return { ...metadataOf(metadata), storageKey, created };
   }
 
@@ -181,19 +193,19 @@ export class VercelBlobArtworkObjectStore implements ArtworkObjectStore {
     if (result.blob.pathname !== pathname || result.blob.size <= 0 || result.blob.size > MAX_ARTWORK_OBJECT_BYTES) {
       throw new ArtworkStorageError("Artwork storage metadata is invalid.");
     }
-    if (result.blob.contentType && result.blob.contentType.toLowerCase() !== "image/png") {
+    if (result.blob.contentType && !isArtworkMediaType(result.blob.contentType.toLowerCase())) {
       throw new ArtworkStorageError("Artwork storage returned an unexpected media type.");
     }
     return readBoundedStream(result.stream, result.blob.size);
   }
 
-  private writeOptions(allowOverwrite: boolean, cacheControlMaxAge: number): Record<string, unknown> {
+  private writeOptions(allowOverwrite: boolean, cacheControlMaxAge: number, mediaType: ArtworkMediaType): Record<string, unknown> {
     return {
       access: "private",
       addRandomSuffix: false,
       allowOverwrite,
       cacheControlMaxAge,
-      contentType: "image/png",
+      contentType: mediaType,
       maximumSizeInBytes: MAX_ARTWORK_OBJECT_BYTES,
       ...this.credentials,
     };

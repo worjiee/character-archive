@@ -6,15 +6,21 @@ const auth = vi.hoisted(() => ({
   getAuthenticatedUserApiSession: vi.fn(),
   visibleCharacterWhere: vi.fn(() => ({ status: "ACTIVE", publishedAt: { not: null } })),
 }));
-const database = vi.hoisted(() => ({ findFirst: vi.fn() }));
+const database = vi.hoisted(() => ({ findFirst: vi.fn(), versionFindFirst: vi.fn() }));
 const objectStore = vi.hoisted(() => ({ readFinal: vi.fn() }));
 
 vi.mock("@/src/lib/auth", () => auth);
-vi.mock("@/lib/prisma", () => ({ prisma: { character: { findFirst: database.findFirst } } }));
+vi.mock("@/lib/prisma", () => ({ prisma: {
+  character: { findFirst: database.findFirst },
+  characterVersion: { findFirst: database.versionFindFirst },
+} }));
 vi.mock("@/src/lib/artwork/index", () => ({
   getArtworkObjectStore: () => objectStore,
-  artworkResponse: (bytes: Uint8Array, options: { etag: string }) => new Response(Buffer.from(bytes), {
-    headers: { "Content-Type": "image/png", ETag: `"${options.etag}"` },
+  isArtworkMediaType: (value: unknown) => value === "image/png" || value === "image/webp",
+  finalArtworkStorageKey: (sha256: string, mediaType: string) => `artwork/sha256/${sha256}.${mediaType === "image/webp" ? "webp" : "png"}`,
+  assertMetadataMatchesBytes: vi.fn(),
+  artworkResponse: (bytes: Uint8Array, options: { etag: string; mediaType: string }) => new Response(Buffer.from(bytes), {
+    headers: { "Content-Type": options.mediaType, ETag: `"${options.etag}"` },
   }),
 }));
 
@@ -30,7 +36,7 @@ describe("durable Character artwork route", () => {
     auth.requireUserApiSession.mockResolvedValue(null);
     auth.getAuthenticatedUserApiSession.mockResolvedValue({ sessionId: "session-a", principal });
     database.findFirst.mockResolvedValue({
-      artwork: { sha256: digest, mediaType: "image/png", byteLength: 4, storageKey: `artwork/sha256/${digest}.png` },
+      artwork: { sha256: digest, mediaType: "image/png", byteLength: 4, width: 1, height: 1, storageKey: `artwork/sha256/${digest}.png` },
     });
     objectStore.readFinal.mockResolvedValue(finalBytes);
   });
@@ -43,10 +49,46 @@ describe("durable Character artwork route", () => {
     expect(response.headers.get("content-type")).toBe("image/png");
     expect(database.findFirst).toHaveBeenCalledWith({
       where: { AND: [{ id: "character-a" }, { status: "ACTIVE", publishedAt: { not: null } }] },
-      select: { artwork: { select: { sha256: true, mediaType: true, byteLength: true, storageKey: true } } },
+      select: { artwork: { select: { sha256: true, mediaType: true, byteLength: true, width: true, height: true, storageKey: true } } },
     });
     expect(auth.visibleCharacterWhere).toHaveBeenCalledWith(principal);
     expect(objectStore.readFinal).toHaveBeenCalledWith(`artwork/sha256/${digest}.png`);
+  });
+
+  it("serves current WebP using its stored MIME", async () => {
+    database.findFirst.mockResolvedValue({
+      artwork: { sha256: digest, mediaType: "image/webp", byteLength: 4, width: 1, height: 1, storageKey: `artwork/sha256/${digest}.webp` },
+    });
+    const response = await GET(new Request("http://localhost/api/characters/character-a/artwork"), {
+      params: Promise.resolve({ id: "character-a" }),
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("image/webp");
+  });
+
+  it("serves historical artwork only when the hash belongs to the same Character", async () => {
+    const historicalBytes = Uint8Array.of(4, 3, 2, 1);
+    const historicalDigest = createHash("sha256").update(historicalBytes).digest("hex");
+    objectStore.readFinal.mockResolvedValue(historicalBytes);
+    database.versionFindFirst.mockResolvedValue({
+      artwork: { sha256: historicalDigest, mediaType: "image/webp", byteLength: 4, width: 1, height: 1, storageKey: `artwork/sha256/${historicalDigest}.webp` },
+    });
+    const response = await GET(new Request(`http://localhost/api/characters/character-a/artwork?v=${historicalDigest}`), {
+      params: Promise.resolve({ id: "character-a" }),
+    });
+    expect(response.status).toBe(200);
+    expect(database.versionFindFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: { characterId: "character-a", artworkSha256: historicalDigest },
+    }));
+  });
+
+  it("returns 404 for an unknown historical artwork hash instead of falling back", async () => {
+    database.versionFindFirst.mockResolvedValue(null);
+    const response = await GET(new Request(`http://localhost/api/characters/character-a/artwork?v=${"f".repeat(64)}`), {
+      params: Promise.resolve({ id: "character-a" }),
+    });
+    expect(response.status).toBe(404);
+    expect(objectStore.readFinal).not.toHaveBeenCalled();
   });
 
   it("returns not found without reading storage for restricted or unlinked Characters", async () => {

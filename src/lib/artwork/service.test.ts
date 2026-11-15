@@ -13,11 +13,11 @@ const promoted: PromotedArtwork = {
 };
 
 describe("final artwork compensation", () => {
-  it("deletes only a newly created final object with no durable database identity", async () => {
+  it("retains a newly created final object even before a concurrent database identity commits", async () => {
     const store = objectStore();
     const client = { artworkAsset: { count: vi.fn(async () => 0) } };
-    await expect(cleanupUnreferencedFinalArtwork(promoted, client as never, store)).resolves.toBe(true);
-    expect(store.deleteFinal).toHaveBeenCalledWith(promoted.storageKey);
+    await expect(cleanupUnreferencedFinalArtwork(promoted, client as never, store)).resolves.toBe(false);
+    expect(store.deleteFinal).not.toHaveBeenCalled();
   });
 
   it("never deletes a final object represented by a durable ArtworkAsset", async () => {

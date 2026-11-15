@@ -6,7 +6,7 @@ This guide prepares Character Archive for a controlled client preview. It is not
 
 - **Application:** Vercel-hosted Next.js application using the Node.js runtime.
 - **Database:** Supabase PostgreSQL resource `character-archive-preview`, connected to Vercel Preview only.
-- **Artwork:** Private Supabase Storage, connected through the server-side storage adapter. Objects retain the content-addressed path `artwork/sha256/<digest>.png` and are served only through Character Archive's authenticated artwork route.
+- **Artwork:** Private Supabase Storage, connected through the server-side storage adapter. Objects use content-addressed paths `artwork/sha256/<digest>.png` or `artwork/sha256/<digest>.webp` and are served only through Character Archive's authenticated artwork route.
 - **Authentication:** One explicitly bootstrapped database `ADMIN`, with hashed opaque database sessions.
 - **Importing:** ZIP/PNG uploads and experimental Companion controls are hidden in the deployed Preview. The accepted 256 MiB artifact importer remains available in local development.
 - **Branding:** Vercel Preview renders an unobtrusive `Client Preview` badge.
@@ -41,7 +41,7 @@ Following successful migration and invariant verification (83/83 present, 0 miss
 
 Vercel supplies `NODE_ENV=production`; do not configure it manually. No Janitor AI credential, token, cookie, or browser-session variable is used or required.
 
-The provider-neutral `ArtworkObjectStore` includes local and private Supabase implementations. Omitting `ARTWORK_STORAGE_PROVIDER`, selecting `local` in production, or omitting a usable Supabase credential fails closed. Storage URLs are never sent to the browser; authenticated application routes verify durable metadata, byte length, and SHA-256 before returning `image/png` with `nosniff`, an ETag, and a private revalidation cache policy.
+The provider-neutral `ArtworkObjectStore` includes local and private Supabase implementations. Omitting `ARTWORK_STORAGE_PROVIDER`, selecting `local` in production, or omitting a usable Supabase credential fails closed. Storage URLs are never sent to the browser; authenticated application routes verify durable metadata, byte length, SHA-256, and detected format before returning the stored PNG or WebP MIME with `nosniff`, an ETag, and a private revalidation cache policy.
 
 Vercel variables created as **Secret** cannot be exported by the CLI after creation. Do not let migration commands silently fall back to a local `.env`. Run Preview migrations only in a trusted execution context where Vercel injects the actual Preview secrets, and positively prove the target is non-local Supabase before mutation. Never downgrade a Secret to a readable Config merely for automation convenience.
 

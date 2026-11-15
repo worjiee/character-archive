@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { PNG } from "pngjs";
+import sharp from "sharp";
 
 const mockPrisma = vi.hoisted(() => ({
   character: { count: vi.fn() },
@@ -218,7 +220,9 @@ describe("Backup & Recovery Service Layer", () => {
       const dbSha256 = createHash("sha256").update(dbContent).digest("hex");
       await writeFile(path.join(testDir, "database.dump"), dbContent);
 
-      const artContent = Buffer.from("test png artwork content");
+      const png = new PNG({ width: 2, height: 2 });
+      png.data.fill(127);
+      const artContent = PNG.sync.write(png);
       const artSha256 = createHash("sha256").update(artContent).digest("hex");
       await writeFile(path.join(testDir, "artwork", `${artSha256}.png`), artContent);
 
@@ -262,6 +266,8 @@ describe("Backup & Recovery Service Layer", () => {
               fileName: `artwork/${artSha256}.png`,
               bytes: artContent.length,
               mime: "image/png",
+              width: 2,
+              height: 2,
             },
           ],
         },
@@ -278,6 +284,56 @@ describe("Backup & Recovery Service Layer", () => {
         const res = await verifyBackupDirectory(testDir);
         expect(res.valid).toBe(true);
         expect(res.errors).toHaveLength(0);
+      } finally {
+        await rm(testDir, { recursive: true, force: true }).catch(() => {});
+      }
+    });
+
+    it("verifies a mixed PNG and WebP backup package", async () => {
+      try {
+        const { artSha256, dbSha256 } = await setupTestPackage();
+        const webp = await sharp({
+          create: { width: 3, height: 2, channels: 4, background: { r: 9, g: 8, b: 7, alpha: 0.5 } },
+        }).webp({ lossless: true }).toBuffer();
+        const webpSha = createHash("sha256").update(webp).digest("hex");
+        await writeFile(path.join(testDir, "artwork", `${webpSha}.webp`), webp);
+        const manifestPath = path.join(testDir, "manifest.json");
+        const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as BackupManifest;
+        manifest.artwork.objects.push({
+          sha256: webpSha,
+          storageKey: `artwork/sha256/${webpSha}.webp`,
+          fileName: `artwork/${webpSha}.webp`,
+          bytes: webp.length,
+          mime: "image/webp",
+          width: 3,
+          height: 2,
+        });
+        manifest.artwork.objectCount = 2;
+        manifest.artwork.totalBytes += webp.length;
+        manifest.packageDigest = computePackageDigest([
+          { relativePath: "database.dump", sha256: dbSha256 },
+          { relativePath: `artwork/${artSha256}.png`, sha256: artSha256 },
+          { relativePath: `artwork/${webpSha}.webp`, sha256: webpSha },
+        ]);
+        await writeFile(manifestPath, JSON.stringify(manifest, null, 2), "utf8");
+        const result = await verifyBackupDirectory(testDir);
+        expect(result.valid).toBe(true);
+        expect(result.errors).toEqual([]);
+      } finally {
+        await rm(testDir, { recursive: true, force: true }).catch(() => {});
+      }
+    });
+
+    it("rejects unsafe manifest paths", async () => {
+      try {
+        await setupTestPackage();
+        const manifestPath = path.join(testDir, "manifest.json");
+        const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as BackupManifest;
+        manifest.artwork.objects[0].fileName = "../outside.png";
+        await writeFile(manifestPath, JSON.stringify(manifest, null, 2), "utf8");
+        const result = await verifyBackupDirectory(testDir);
+        expect(result.valid).toBe(false);
+        expect(result.errors.some((error) => error.includes("fileName"))).toBe(true);
       } finally {
         await rm(testDir, { recursive: true, force: true }).catch(() => {});
       }

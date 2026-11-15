@@ -1,9 +1,11 @@
+import type { ArtworkMediaType } from "../artwork/types";
+
 export interface BackupArtworkObject {
   sha256: string;
   storageKey: string;
   fileName: string;
   bytes: number;
-  mime: string;
+  mime: ArtworkMediaType;
   width?: number;
   height?: number;
 }

@@ -137,6 +137,9 @@ export function stripPngPromptMetadata(bytes: Uint8Array): {
 export async function prepareCanonicalLosslessArtwork(
   rawPngBytes: Uint8Array,
 ): Promise<PreparedCanonicalArtwork> {
+  if (rawPngBytes.byteLength <= 0 || rawPngBytes.byteLength > ARTIFACT_LIMITS.artworkBytes) {
+    throw new ArtworkPreparationError("ARTWORK_TOO_LARGE", "Artwork exceeds the supported file-size limit.", 413);
+  }
   const { strippedBytes } = stripPngPromptMetadata(rawPngBytes);
 
   let origDecoded: PNG;

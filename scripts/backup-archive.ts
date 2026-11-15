@@ -11,6 +11,8 @@ import {
 } from "../src/lib/artwork/supabase-store";
 import { computePackageDigest, verifyBackupDirectory } from "../src/lib/backup/service";
 import type { BackupArtworkObject, BackupManifest } from "../src/lib/backup/types";
+import { artworkFileExtension, isArtworkMediaType, validateStoredArtwork } from "../src/lib/artwork/validation";
+import { finalArtworkStorageKey } from "../src/lib/artwork/local-store";
 
 function formatBytes(bytes: number): string {
   if (bytes === 0) return "0 B";
@@ -297,9 +299,20 @@ async function runBackup() {
         const batch = assets.slice(i, i + CONCURRENCY);
         await Promise.all(
           batch.map(async (asset) => {
+            if (!isArtworkMediaType(asset.mediaType)) {
+              throw new Error(`Artwork object ${asset.sha256} has unsupported media type ${asset.mediaType}.`);
+            }
+            const extension = artworkFileExtension(asset.mediaType);
+            if (asset.storageKey !== finalArtworkStorageKey(asset.sha256, asset.mediaType)) {
+              throw new Error(`Artwork object ${asset.sha256} has an invalid content-addressed storage key.`);
+            }
             let buf: Buffer | null = null;
-            const localBlobPath = path.join(localBlobsDir, `${asset.sha256}.png`);
-            if (fs.existsSync(localBlobPath)) {
+            const localCandidates = [
+              path.join(localBlobsDir, ...asset.storageKey.split("/")),
+              path.join(localBlobsDir, `${asset.sha256}.${extension}`),
+            ];
+            const localBlobPath = localCandidates.find((candidate) => fs.existsSync(candidate));
+            if (localBlobPath) {
               buf = await readFile(localBlobPath);
             } else if (creds) {
               try {
@@ -328,8 +341,15 @@ async function runBackup() {
                 `Integrity corruption detected for artwork ${asset.sha256}: computed SHA ${downloadedSha} does not match database record.`
               );
             }
+            await validateStoredArtwork(buf, {
+              sha256: asset.sha256,
+              mediaType: asset.mediaType,
+              byteLength: asset.byteLength,
+              width: asset.width,
+              height: asset.height,
+            });
 
-            const targetFileName = `${asset.sha256}.png`;
+            const targetFileName = `${asset.sha256}.${extension}`;
             const targetRelPath = `artwork/${targetFileName}`;
             const targetFullPath = path.join(artworkStagingDir, targetFileName);
 

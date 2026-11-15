@@ -10,7 +10,7 @@ import type {
 import { PENDING_ARTWORK_TTL_MS } from "./types";
 import { ArtworkStorageError, assertMetadataMatchesBytes } from "./local-store";
 
-import { prepareCanonicalLosslessArtwork } from "./optimizer";
+import { prepareArtwork } from "./validation";
 
 export async function preparePendingArtwork(
   userSessionId: string,
@@ -19,14 +19,10 @@ export async function preparePendingArtwork(
   options: { store?: ArtworkObjectStore; now?: Date } = {},
 ): Promise<PendingArtworkBinding> {
   assertMetadataMatchesBytes(bytes, metadata);
-  let payloadBytes = bytes;
-  let payloadMetadata = metadata;
-  if (bytes.length >= 8 && bytes[0] === 137 && bytes[1] === 80 && bytes[2] === 78 && bytes[3] === 71) {
-    const canonical = await prepareCanonicalLosslessArtwork(bytes);
-    payloadBytes = canonical.bytes;
-    payloadMetadata = canonical.metadata;
-    assertMetadataMatchesBytes(payloadBytes, payloadMetadata);
-  }
+  const prepared = await prepareArtwork(bytes, metadata.mediaType);
+  const payloadBytes = prepared.bytes;
+  const payloadMetadata = prepared.metadata;
+  assertMetadataMatchesBytes(payloadBytes, payloadMetadata);
   const now = options.now ?? new Date();
   return (options.store ?? getArtworkObjectStore()).putPending({
     userSessionId,
@@ -83,11 +79,13 @@ export async function cleanupUnreferencedFinalArtwork(
   client: PrismaClient,
   store: ArtworkObjectStore = getArtworkObjectStore(),
 ): Promise<boolean> {
-  if (!promoted.created) return false;
-  const referenced = await client.artworkAsset.count({ where: { sha256: promoted.sha256 } });
-  if (referenced > 0) return false;
-  await store.deleteFinal(promoted.storageKey);
-  return true;
+  // A concurrent promotion can reuse this content-addressed object before its
+  // transaction commits. A count-then-delete races that commit. Retain final
+  // objects on failed saves; only an offline, writer-coordinated GC may delete.
+  void promoted;
+  void client;
+  void store;
+  return false;
 }
 
 export function safeArtworkPreview(binding: PendingArtworkBinding, url: string): SafeArtworkPreview {
