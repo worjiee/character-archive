@@ -1,4 +1,4 @@
-import "./env-bootstrap";
+import "dotenv/config";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
