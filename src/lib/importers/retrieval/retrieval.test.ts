@@ -213,6 +213,14 @@ describe("Source Retrieval Framework", () => {
 
   describe("Janitor Adapter Character Retrieval (Mocked Network)", () => {
     const adapter = new JanitorSourceAdapter();
+    const publicLookup = vi.fn(async (hostname: string) => {
+      expect(hostname).toBe("janitorai.com");
+      return ["93.184.216.34"];
+    });
+    const retrieveCharacter = (
+      target: SourceTarget,
+      options: Parameters<JanitorSourceAdapter["retrieveCharacter"]>[1] = {},
+    ) => adapter.retrieveCharacter(target, { lookup: publicLookup, ...options });
     const targetId = "d7745ac8-8b75-48ec-aaf9-5699ad547cd7";
     const validTarget: SourceTarget = {
       platform: "JANITOR_AI",
@@ -246,7 +254,7 @@ describe("Source Retrieval Framework", () => {
         });
       });
 
-      const result = await adapter.retrieveCharacter(validTarget, {
+      const result = await retrieveCharacter(validTarget, {
         fetch: fetchMock,
         authorization: "Bearer mock-token-123",
       });
@@ -289,7 +297,7 @@ describe("Source Retrieval Framework", () => {
         });
       });
 
-      const result = await adapter.retrieveCharacter(validTarget, {
+      const result = await retrieveCharacter(validTarget, {
         fetch: fetchMock,
         authorization: "Bearer dummy-token",
       });
@@ -341,7 +349,7 @@ describe("Source Retrieval Framework", () => {
         const fetchMockAuth = vi.fn(async () =>
           new Response(JSON.stringify({ error: "Forbidden" }), { status }),
         );
-        const resultAuth = await adapter.retrieveCharacter(validTarget, {
+        const resultAuth = await retrieveCharacter(validTarget, {
           fetch: fetchMockAuth,
           authorization: "Bearer token",
         });
@@ -354,7 +362,7 @@ describe("Source Retrieval Framework", () => {
         const fetchMockNoAuth = vi.fn(async () =>
           new Response(JSON.stringify({ error: "Forbidden" }), { status }),
         );
-        const resultNoAuth = await adapter.retrieveCharacter(validTarget, {
+        const resultNoAuth = await retrieveCharacter(validTarget, {
           fetch: fetchMockNoAuth,
         });
         expect(resultNoAuth.status).toBe("INACCESSIBLE");
@@ -366,7 +374,7 @@ describe("Source Retrieval Framework", () => {
       const fetchMock = vi.fn(async () =>
         new Response(JSON.stringify({ error: "Not found" }), { status: 404 }),
       );
-      const result = await adapter.retrieveCharacter(validTarget, { fetch: fetchMock });
+      const result = await retrieveCharacter(validTarget, { fetch: fetchMock });
       expect(result.status).toBe("NOT_FOUND");
       expect(result.character).toBeUndefined();
       expect(result.error).toContain("not found");
@@ -380,7 +388,7 @@ describe("Source Retrieval Framework", () => {
           headers: { "Retry-After": "60" },
         }),
       );
-      const result1 = await adapter.retrieveCharacter(validTarget, { fetch: fetchMock1 });
+      const result1 = await retrieveCharacter(validTarget, { fetch: fetchMock1 });
       expect(result1.status).toBe("RATE_LIMITED");
       expect(result1.retryAfterSeconds).toBe(60);
 
@@ -391,7 +399,7 @@ describe("Source Retrieval Framework", () => {
           headers: { "Retry-After": "999" },
         }),
       );
-      const result2 = await adapter.retrieveCharacter(validTarget, { fetch: fetchMock2 });
+      const result2 = await retrieveCharacter(validTarget, { fetch: fetchMock2 });
       expect(result2.status).toBe("RATE_LIMITED");
       expect(result2.retryAfterSeconds).toBe(300);
 
@@ -403,7 +411,7 @@ describe("Source Retrieval Framework", () => {
           headers: { "Retry-After": futureDate },
         }),
       );
-      const result3 = await adapter.retrieveCharacter(validTarget, { fetch: fetchMock3 });
+      const result3 = await retrieveCharacter(validTarget, { fetch: fetchMock3 });
       expect(result3.status).toBe("RATE_LIMITED");
       expect(result3.retryAfterSeconds).toBeGreaterThanOrEqual(115);
       expect(result3.retryAfterSeconds).toBeLessThanOrEqual(125);
@@ -412,7 +420,7 @@ describe("Source Retrieval Framework", () => {
       const fetchMock4 = vi.fn(async () =>
         new Response(JSON.stringify({ error: "Rate limit exceeded" }), { status: 429 }),
       );
-      const result4 = await adapter.retrieveCharacter(validTarget, { fetch: fetchMock4 });
+      const result4 = await retrieveCharacter(validTarget, { fetch: fetchMock4 });
       expect(result4.status).toBe("RATE_LIMITED");
       expect(result4.retryAfterSeconds).toBeUndefined();
       expect(result4.retryable).toBe(true);
@@ -420,12 +428,12 @@ describe("Source Retrieval Framework", () => {
 
     it("marks only the allowed gateway statuses as retryable", async () => {
       for (const status of [502, 503, 504]) {
-        const result = await adapter.retrieveCharacter(validTarget, {
+        const result = await retrieveCharacter(validTarget, {
           fetch: vi.fn(async () => new Response(null, { status })),
         });
         expect(result).toMatchObject({ status: "INACCESSIBLE", retryable: true });
       }
-      const result = await adapter.retrieveCharacter(validTarget, {
+      const result = await retrieveCharacter(validTarget, {
         fetch: vi.fn(async () => new Response(null, { status: 500 })),
       });
       expect(result.retryable).toBeUndefined();
@@ -438,7 +446,7 @@ describe("Source Retrieval Framework", () => {
           headers: { "Content-Type": "application/json" },
         }),
       );
-      const result = await adapter.retrieveCharacter(validTarget, { fetch: fetchMock });
+      const result = await retrieveCharacter(validTarget, { fetch: fetchMock });
       expect(result.status).toBe("MALFORMED");
       expect(result.character).toBeUndefined();
     });
@@ -450,7 +458,7 @@ describe("Source Retrieval Framework", () => {
           headers: { "Content-Type": "text/html" },
         }),
       );
-      const result = await adapter.retrieveCharacter(validTarget, { fetch: fetchMock });
+      const result = await retrieveCharacter(validTarget, { fetch: fetchMock });
       expect(result.status).toBe("MALFORMED");
       expect(result.character).toBeUndefined();
     });
@@ -463,7 +471,7 @@ describe("Source Retrieval Framework", () => {
           headers: { "Content-Type": "application/json" },
         }),
       );
-      const result1 = await adapter.retrieveCharacter(validTarget, { fetch: fetchMock1 });
+      const result1 = await retrieveCharacter(validTarget, { fetch: fetchMock1 });
       expect(result1.status).toBe("MALFORMED");
 
       // 2. Mismatched ID
@@ -476,7 +484,7 @@ describe("Source Retrieval Framework", () => {
           },
         ),
       );
-      const result2 = await adapter.retrieveCharacter(validTarget, { fetch: fetchMock2 });
+      const result2 = await retrieveCharacter(validTarget, { fetch: fetchMock2 });
       expect(result2.status).toBe("MALFORMED");
 
       // 3. Array payload
@@ -486,7 +494,7 @@ describe("Source Retrieval Framework", () => {
           headers: { "Content-Type": "application/json" },
         }),
       );
-      const result3 = await adapter.retrieveCharacter(validTarget, { fetch: fetchMock3 });
+      const result3 = await retrieveCharacter(validTarget, { fetch: fetchMock3 });
       expect(result3.status).toBe("MALFORMED");
     });
 
@@ -504,7 +512,7 @@ describe("Source Retrieval Framework", () => {
           },
         ),
       );
-      const result = await adapter.retrieveCharacter(validTarget, { fetch: fetchMock });
+      const result = await retrieveCharacter(validTarget, { fetch: fetchMock });
       expect(result.status).toBe("MALFORMED");
       expect(result.error).toContain("Credential");
     });
@@ -520,7 +528,7 @@ describe("Source Retrieval Framework", () => {
           },
         }),
       );
-      const result1 = await adapter.retrieveCharacter(validTarget, { fetch: fetchMock1 });
+      const result1 = await retrieveCharacter(validTarget, { fetch: fetchMock1 });
       expect(result1.status).toBe("MALFORMED");
 
       // 2. Large body text
@@ -531,7 +539,7 @@ describe("Source Retrieval Framework", () => {
           headers: { "Content-Type": "application/json" },
         }),
       );
-      const result2 = await adapter.retrieveCharacter(validTarget, { fetch: fetchMock2 });
+      const result2 = await retrieveCharacter(validTarget, { fetch: fetchMock2 });
       expect(result2.status).toBe("MALFORMED");
     });
 
@@ -545,7 +553,7 @@ describe("Source Retrieval Framework", () => {
           }),
       );
 
-      const result = await adapter.retrieveCharacter(validTarget, {
+      const result = await retrieveCharacter(validTarget, {
         fetch: fetchMock as unknown as typeof globalThis.fetch,
         timeoutMs: 5,
       });
@@ -561,7 +569,7 @@ describe("Source Retrieval Framework", () => {
         new Response(JSON.stringify({ id: targetId, name: "Theron" })),
       );
 
-      const result = await adapter.retrieveCharacter(validTarget, {
+      const result = await retrieveCharacter(validTarget, {
         fetch: fetchMock,
         signal: controller.signal,
       });
