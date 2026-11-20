@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import sharp from "sharp";
 import { LocalArtworkObjectStore, ArtworkStorageError, finalArtworkStorageKey } from "./local-store";
 
 const roots: string[] = [];
@@ -72,6 +73,30 @@ describe("local artwork object-store provider", () => {
     const store = await localStore();
     await expect(store.readFinal("../outside.png")).rejects.toBeInstanceOf(ArtworkStorageError);
     expect(() => finalArtworkStorageKey("not-a-digest")).toThrow(ArtworkStorageError);
+  });
+
+  it("preserves JPEG bytes under a canonical jpg key", async () => {
+    const store = await localStore();
+    const bytes = new Uint8Array(await sharp({
+      create: { width: 2, height: 3, channels: 3, background: { r: 7, g: 8, b: 9 } },
+    }).jpeg({ progressive: true }).toBuffer());
+    const metadata = {
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+      mediaType: "image/jpeg" as const,
+      byteLength: bytes.byteLength,
+      width: 2,
+      height: 3,
+    };
+    const pending = await store.putPending({
+      userSessionId: "jpeg-session",
+      bytes,
+      metadata,
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    expect(pending.pendingKey.endsWith(".jpg")).toBe(true);
+    const promoted = await store.promotePending(pending);
+    expect(promoted.storageKey).toBe(finalArtworkStorageKey(metadata.sha256, "image/jpeg"));
+    await expect(store.readFinal(promoted.storageKey)).resolves.toEqual(bytes);
   });
 });
 

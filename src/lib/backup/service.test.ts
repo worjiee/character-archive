@@ -289,7 +289,7 @@ describe("Backup & Recovery Service Layer", () => {
       }
     });
 
-    it("verifies a mixed PNG and WebP backup package", async () => {
+    it("verifies a mixed PNG, WebP, and JPEG backup package", async () => {
       try {
         const { artSha256, dbSha256 } = await setupTestPackage();
         const webp = await sharp({
@@ -297,6 +297,11 @@ describe("Backup & Recovery Service Layer", () => {
         }).webp({ lossless: true }).toBuffer();
         const webpSha = createHash("sha256").update(webp).digest("hex");
         await writeFile(path.join(testDir, "artwork", `${webpSha}.webp`), webp);
+        const jpeg = await sharp({
+          create: { width: 4, height: 3, channels: 3, background: { r: 6, g: 5, b: 4 } },
+        }).jpeg({ progressive: true }).toBuffer();
+        const jpegSha = createHash("sha256").update(jpeg).digest("hex");
+        await writeFile(path.join(testDir, "artwork", `${jpegSha}.jpg`), jpeg);
         const manifestPath = path.join(testDir, "manifest.json");
         const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as BackupManifest;
         manifest.artwork.objects.push({
@@ -308,12 +313,22 @@ describe("Backup & Recovery Service Layer", () => {
           width: 3,
           height: 2,
         });
-        manifest.artwork.objectCount = 2;
-        manifest.artwork.totalBytes += webp.length;
+        manifest.artwork.objects.push({
+          sha256: jpegSha,
+          storageKey: `artwork/sha256/${jpegSha}.jpg`,
+          fileName: `artwork/${jpegSha}.jpg`,
+          bytes: jpeg.length,
+          mime: "image/jpeg",
+          width: 4,
+          height: 3,
+        });
+        manifest.artwork.objectCount = 3;
+        manifest.artwork.totalBytes += webp.length + jpeg.length;
         manifest.packageDigest = computePackageDigest([
           { relativePath: "database.dump", sha256: dbSha256 },
           { relativePath: `artwork/${artSha256}.png`, sha256: artSha256 },
           { relativePath: `artwork/${webpSha}.webp`, sha256: webpSha },
+          { relativePath: `artwork/${jpegSha}.jpg`, sha256: jpegSha },
         ]);
         await writeFile(manifestPath, JSON.stringify(manifest, null, 2), "utf8");
         const result = await verifyBackupDirectory(testDir);

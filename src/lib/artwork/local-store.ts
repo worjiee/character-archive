@@ -171,7 +171,7 @@ export function assertPendingArtworkStorageKey(key: string): void {
   if (key.includes("\\") || key.includes("\0") || key.startsWith("/") || key.split("/").some((part) => !part || part === "." || part === "..")) {
     throw new ArtworkStorageError("Artwork storage key is invalid.");
   }
-  if (!new RegExp(`^${PENDING_ARTWORK_PREFIX}/\\d{13}/[0-9a-f]{24}/[0-9a-f-]{36}\\.(?:png|webp)$`).test(key)) {
+  if (!new RegExp(`^${PENDING_ARTWORK_PREFIX}/\\d{13}/[0-9a-f]{24}/[0-9a-f-]{36}\\.(?:png|webp|jpg)$`).test(key)) {
     throw new ArtworkStorageError("Pending artwork key is invalid.");
   }
 }
@@ -180,7 +180,7 @@ export function assertFinalArtworkStorageKey(key: string): void {
   if (key.includes("\\") || key.includes("\0") || key.startsWith("/") || key.split("/").some((part) => !part || part === "." || part === "..")) {
     throw new ArtworkStorageError("Artwork storage key is invalid.");
   }
-  if (!new RegExp(`^${FINAL_ARTWORK_PREFIX}/[0-9a-f]{64}\\.(?:png|webp)$`).test(key)) {
+  if (!new RegExp(`^${FINAL_ARTWORK_PREFIX}/[0-9a-f]{64}\\.(?:png|webp|jpg)$`).test(key)) {
     throw new ArtworkStorageError("Final artwork key is invalid.");
   }
 }

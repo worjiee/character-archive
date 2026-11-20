@@ -16,8 +16,11 @@ vi.mock("@/lib/prisma", () => ({ prisma: {
 } }));
 vi.mock("@/src/lib/artwork/index", () => ({
   getArtworkObjectStore: () => objectStore,
-  isArtworkMediaType: (value: unknown) => value === "image/png" || value === "image/webp",
-  finalArtworkStorageKey: (sha256: string, mediaType: string) => `artwork/sha256/${sha256}.${mediaType === "image/webp" ? "webp" : "png"}`,
+  isArtworkMediaType: (value: unknown) => value === "image/png" || value === "image/webp" || value === "image/jpeg",
+  finalArtworkStorageKey: (sha256: string, mediaType: string) => {
+    const extension = mediaType === "image/webp" ? "webp" : mediaType === "image/jpeg" ? "jpg" : "png";
+    return `artwork/sha256/${sha256}.${extension}`;
+  },
   assertMetadataMatchesBytes: vi.fn(),
   artworkResponse: (bytes: Uint8Array, options: { etag: string; mediaType: string }) => new Response(Buffer.from(bytes), {
     headers: { "Content-Type": options.mediaType, ETag: `"${options.etag}"` },
@@ -66,6 +69,18 @@ describe("durable Character artwork route", () => {
     expect(response.headers.get("content-type")).toBe("image/webp");
   });
 
+  it("serves current JPEG using its stored MIME and canonical key", async () => {
+    database.findFirst.mockResolvedValue({
+      artwork: { sha256: digest, mediaType: "image/jpeg", byteLength: 4, width: 1, height: 1, storageKey: `artwork/sha256/${digest}.jpg` },
+    });
+    const response = await GET(new Request("http://localhost/api/characters/character-a/artwork"), {
+      params: Promise.resolve({ id: "character-a" }),
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("image/jpeg");
+    expect(objectStore.readFinal).toHaveBeenCalledWith(`artwork/sha256/${digest}.jpg`);
+  });
+
   it("serves historical artwork only when the hash belongs to the same Character", async () => {
     const historicalBytes = Uint8Array.of(4, 3, 2, 1);
     const historicalDigest = createHash("sha256").update(historicalBytes).digest("hex");
@@ -80,6 +95,20 @@ describe("durable Character artwork route", () => {
     expect(database.versionFindFirst).toHaveBeenCalledWith(expect.objectContaining({
       where: { characterId: "character-a", artworkSha256: historicalDigest },
     }));
+  });
+
+  it("serves historical JPEG only when linked to the requested Character", async () => {
+    const historicalBytes = Uint8Array.of(9, 8, 7, 6);
+    const historicalDigest = createHash("sha256").update(historicalBytes).digest("hex");
+    objectStore.readFinal.mockResolvedValue(historicalBytes);
+    database.versionFindFirst.mockResolvedValue({
+      artwork: { sha256: historicalDigest, mediaType: "image/jpeg", byteLength: 4, width: 1, height: 1, storageKey: `artwork/sha256/${historicalDigest}.jpg` },
+    });
+    const response = await GET(new Request(`http://localhost/api/characters/character-a/artwork?v=${historicalDigest}`), {
+      params: Promise.resolve({ id: "character-a" }),
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("image/jpeg");
   });
 
   it("returns 404 for an unknown historical artwork hash instead of falling back", async () => {

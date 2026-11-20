@@ -17,7 +17,7 @@ class MemorySupabaseOperations implements SupabaseStorageOperations {
     return bytes ? new Uint8Array(bytes) : null;
   }
 
-  async put(bucket: string, pathname: string, bytes: Uint8Array, options: { upsert: boolean; contentType: "image/png" | "image/webp" }): Promise<void> {
+  async put(bucket: string, pathname: string, bytes: Uint8Array, options: { upsert: boolean; contentType: "image/png" | "image/webp" | "image/jpeg" }): Promise<void> {
     const key = `${bucket}/${pathname}`;
     await Promise.resolve();
     if (!options.upsert && this.objects.has(key)) throw new ArtworkStorageError("already exists");
@@ -128,6 +128,30 @@ describe("Supabase artwork object-store provider", () => {
     expect(promoted.storageKey).toBe(finalArtworkStorageKey(metadata.sha256, "image/webp"));
     expect(promoted.storageKey.endsWith(".webp")).toBe(true);
     expect(memory.contentTypes.get(`${store.bucket}/${promoted.storageKey}`)).toBe("image/webp");
+  });
+
+  it("stores JPEG bytes under a canonical immutable jpg key", async () => {
+    const memory = new MemorySupabaseOperations();
+    const store = new SupabaseArtworkObjectStore(
+      { url: "https://test.supabase.co", serviceRoleKey: "key" },
+      memory,
+      "character-archive-artwork",
+    );
+    const bytes = new Uint8Array(await sharp({
+      create: { width: 3, height: 2, channels: 3, background: { r: 4, g: 5, b: 6 } },
+    }).jpeg({ progressive: true }).toBuffer());
+    const metadata = {
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+      mediaType: "image/jpeg" as const,
+      byteLength: bytes.byteLength,
+      width: 3,
+      height: 2,
+    };
+    const promoted = await store.putVerifiedFinal(bytes, metadata);
+    expect(promoted.storageKey).toBe(finalArtworkStorageKey(metadata.sha256, "image/jpeg"));
+    expect(promoted.storageKey.endsWith(".jpg")).toBe(true);
+    expect(memory.contentTypes.get(`${store.bucket}/${promoted.storageKey}`)).toBe("image/jpeg");
+    expect(memory.objects.get(`${store.bucket}/${promoted.storageKey}`)).toEqual(bytes);
   });
 
   it("rejects conflicting existing bytes and never overwrites them", async () => {

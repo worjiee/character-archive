@@ -28,4 +28,11 @@ describe("artwork HTTP responses", () => {
     expect(response.headers.get("content-type")).toBe("image/webp");
     expect(response.headers.get("x-content-type-options")).toBe("nosniff");
   });
+
+  it("serves JPEG with its stored MIME type and private response controls", () => {
+    const response = artworkResponse(Uint8Array.of(1), { etag: "c".repeat(64), mediaType: "image/jpeg" });
+    expect(response.headers.get("content-type")).toBe("image/jpeg");
+    expect(response.headers.get("cache-control")).toContain("private");
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+  });
 });

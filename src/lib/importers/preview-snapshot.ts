@@ -1,10 +1,10 @@
 import type { NormalizedCharacter, NormalizedImportCandidate, ImportProvenance } from "./types";
 import {
   ARTWORK_SHA256_PATTERN,
-  type ArtworkMediaType,
   type PendingArtworkBinding,
 } from "../artwork/types";
 import { ARTIFACT_LIMITS } from "./artifacts/limits";
+import { artworkFileExtension, isArtworkMediaType } from "../artwork/validation";
 
 export const IMPORT_PREVIEW_SNAPSHOT_VERSION = 2;
 
@@ -184,7 +184,7 @@ function isNullableDateString(value: unknown): boolean {
 function isPendingArtworkBinding(value: unknown): value is PendingArtworkBinding {
   if (!isRecord(value)
     || typeof value.sha256 !== "string" || !ARTWORK_SHA256_PATTERN.test(value.sha256)
-    || !isSupportedArtworkMediaType(value.mediaType)
+    || !isArtworkMediaType(value.mediaType)
     || !isBoundedPositiveInteger(value.byteLength, ARTIFACT_LIMITS.artworkBytes)
     || !isBoundedPositiveInteger(value.width, ARTIFACT_LIMITS.artworkDimension)
     || !isBoundedPositiveInteger(value.height, ARTIFACT_LIMITS.artworkDimension)
@@ -194,18 +194,10 @@ function isPendingArtworkBinding(value: unknown): value is PendingArtworkBinding
     return false;
   }
 
-  const keyMatch = /^pending-artwork\/(\d{13})\/[0-9a-f]{24}\/[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.(png|webp)$/.exec(value.pendingKey);
+  const keyMatch = /^pending-artwork\/(\d{13})\/[0-9a-f]{24}\/[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.(png|webp|jpg)$/.exec(value.pendingKey);
   return keyMatch !== null
     && Number(keyMatch[1]) === Date.parse(value.expiresAt)
-    && keyMatch[2] === artworkExtension(value.mediaType);
-}
-
-function isSupportedArtworkMediaType(value: unknown): value is ArtworkMediaType {
-  return value === "image/png" || value === "image/webp";
-}
-
-function artworkExtension(mediaType: ArtworkMediaType): "png" | "webp" {
-  return mediaType === "image/png" ? "png" : "webp";
+    && keyMatch[2] === artworkFileExtension(value.mediaType);
 }
 
 function isBoundedPositiveInteger(value: unknown, maximum: number): boolean {

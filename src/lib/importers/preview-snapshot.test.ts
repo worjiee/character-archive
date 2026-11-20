@@ -21,6 +21,14 @@ const webpBinding: PendingArtworkBinding = {
   pendingKey: "pending-artwork/1788224400000/bbbbbbbbbbbbbbbbbbbbbbbb/00000000-0000-4000-8000-000000000001.webp",
 };
 
+const jpegBinding: PendingArtworkBinding = {
+  ...pngBinding,
+  sha256: "c".repeat(64),
+  mediaType: "image/jpeg",
+  byteLength: 96,
+  pendingKey: "pending-artwork/1788224400000/cccccccccccccccccccccccc/00000000-0000-4000-8000-000000000002.jpg",
+};
+
 describe("immutable artwork preview snapshot", () => {
   it("round-trips PNG artwork metadata without changing existing behavior", () => {
     const snapshot = createImportPreviewSnapshot(character(), pngBinding);
@@ -34,9 +42,15 @@ describe("immutable artwork preview snapshot", () => {
     expect(restoreImportPreviewSnapshot(snapshot).artwork).toEqual(webpBinding);
   });
 
+  it("round-trips JPEG pending artwork using the canonical jpg extension", () => {
+    const snapshot = createImportPreviewSnapshot(character(), jpegBinding);
+    expect(restoreImportPreviewSnapshot(snapshot).artwork).toEqual(jpegBinding);
+  });
+
   it.each([
     ["image/png", webpBinding.pendingKey],
     ["image/webp", pngBinding.pendingKey],
+    ["image/jpeg", webpBinding.pendingKey],
   ] as const)("rejects a %s binding whose pending key has the wrong extension", (mediaType, pendingKey) => {
     const snapshot = createImportPreviewSnapshot(character(), { ...pngBinding, mediaType, pendingKey });
     expect(() => restoreImportPreviewSnapshot(snapshot)).toThrow(ImportPreviewSnapshotError);
@@ -49,7 +63,7 @@ describe("immutable artwork preview snapshot", () => {
   });
 
   it.each([
-    { field: "mediaType", value: "image/jpeg" },
+    { field: "mediaType", value: "image/gif" },
     { field: "byteLength", value: 0 },
     { field: "byteLength", value: 32 * 1024 * 1024 + 1 },
     { field: "width", value: 16_385 },

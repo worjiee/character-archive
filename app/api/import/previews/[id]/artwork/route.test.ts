@@ -9,7 +9,8 @@ vi.mock("@/lib/prisma", () => ({ prisma: { marker: "database" } }));
 vi.mock("@/src/lib/importers/preview-jobs", () => jobs);
 vi.mock("@/src/lib/artwork/index", () => ({
   readPreparedArtwork: artwork.readPreparedArtwork,
-  artworkResponse: (bytes: Uint8Array) => new Response(Buffer.from(bytes), { headers: { "Content-Type": "image/png" } }),
+  artworkResponse: (bytes: Uint8Array, options: { mediaType: string }) =>
+    new Response(Buffer.from(bytes), { headers: { "Content-Type": options.mediaType } }),
 }));
 vi.mock("../../../errors", () => ({
   importErrorResponse: (error: { status?: number }) => Response.json({ error: "hidden" }, { status: error.status ?? 500 }),
@@ -22,7 +23,9 @@ describe("session-owned preview artwork route", () => {
     vi.clearAllMocks();
     auth.requireUserApiSession.mockResolvedValue(null);
     auth.getAuthenticatedUserApiSession.mockResolvedValue({ sessionId: "session-a", principal: { userId: "user-a", role: "MEMBER" } });
-    jobs.getImportPreviewArtworkBinding.mockResolvedValue({ sha256: "a".repeat(64), expiresAt: "2026-09-01T01:00:00.000Z" });
+    jobs.getImportPreviewArtworkBinding.mockResolvedValue({
+      sha256: "a".repeat(64), mediaType: "image/png", expiresAt: "2026-09-01T01:00:00.000Z",
+    });
     artwork.readPreparedArtwork.mockResolvedValue(Uint8Array.of(1, 2, 3));
   });
 
@@ -41,5 +44,16 @@ describe("session-owned preview artwork route", () => {
     });
     expect(response.status).toBe(404);
     expect(artwork.readPreparedArtwork).not.toHaveBeenCalled();
+  });
+
+  it("serves session-owned JPEG previews with the stored MIME", async () => {
+    jobs.getImportPreviewArtworkBinding.mockResolvedValue({
+      sha256: "c".repeat(64), mediaType: "image/jpeg", expiresAt: "2026-09-01T01:00:00.000Z",
+    });
+    const response = await GET(new Request("http://localhost/api/import/previews/job-jpeg/artwork"), {
+      params: Promise.resolve({ id: "job-jpeg" }),
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("image/jpeg");
   });
 });

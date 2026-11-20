@@ -295,6 +295,38 @@ describe("immutable import preview jobs", () => {
     expect(store.deletePending).toHaveBeenCalledWith(binding.pendingKey);
   });
 
+  it("restores and saves JPEG pending artwork with the canonical jpg key", async () => {
+    const database = fakeDatabase();
+    const { binding, bytes, store } = artworkStore("image/jpeg");
+    const created = await createImportPreviewJob("session-a", character("JPEG artwork card"), "artifact-upload", {
+      client: database.client,
+      now: NOW,
+      artwork: binding,
+    });
+    expect(created.preview.artwork).toMatchObject({
+      mediaType: "image/jpeg",
+      sha256: binding.sha256,
+      byteLength: bytes.byteLength,
+    });
+    await saveImportPreviewJob("session-a", PRINCIPAL, JOB_ID, {
+      client: database.client,
+      now: NOW,
+      artworkStore: store,
+    });
+    expect(database.artworkUpserts[0]).toMatchObject({
+      create: {
+        sha256: binding.sha256,
+        mediaType: "image/jpeg",
+        storageKey: `artwork/sha256/${binding.sha256}.jpg`,
+      },
+    });
+    expect(mocks.persist).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ name: "JPEG artwork card" }),
+      expect.objectContaining({ artworkSha256: binding.sha256 }),
+    );
+  });
+
   it("does not enter the database transaction when prepared artwork is missing or changed", async () => {
     const missingDatabase = fakeDatabase();
     const missing = artworkStore();
@@ -467,9 +499,11 @@ function artworkStore(mediaType: ArtworkMediaType = "image/png"): {
 } {
   const bytes = mediaType === "image/png"
     ? Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4)
-    : Uint8Array.of(82, 73, 70, 70, 4, 0, 0, 0, 87, 69, 66, 80);
+    : mediaType === "image/webp"
+      ? Uint8Array.of(82, 73, 70, 70, 4, 0, 0, 0, 87, 69, 66, 80)
+      : Uint8Array.of(255, 216, 255, 224, 1, 2, 3, 4);
   const sha256 = createHash("sha256").update(bytes).digest("hex");
-  const extension = mediaType === "image/png" ? "png" : "webp";
+  const extension = mediaType === "image/png" ? "png" : mediaType === "image/webp" ? "webp" : "jpg";
   const binding: PendingArtworkBinding = {
     sha256,
     mediaType,

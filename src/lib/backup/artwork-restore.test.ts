@@ -22,6 +22,25 @@ async function fixture() {
   };
 }
 
+async function jpegFixture() {
+  const bytes = new Uint8Array(await sharp({
+    create: { width: 3, height: 2, channels: 3, background: { r: 30, g: 20, b: 10 } },
+  }).jpeg({ progressive: true }).toBuffer());
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  return {
+    bytes,
+    object: {
+      sha256,
+      storageKey: `artwork/sha256/${sha256}.jpg`,
+      fileName: `artwork/${sha256}.jpg`,
+      bytes: bytes.byteLength,
+      mime: "image/jpeg" as const,
+      width: 3,
+      height: 2,
+    },
+  };
+}
+
 describe("backup artwork restoration", () => {
   it("creates a missing validated object without overwrite", async () => {
     const { bytes, object } = await fixture();
@@ -49,5 +68,12 @@ describe("backup artwork restoration", () => {
       read: vi.fn(async () => conflicting),
     };
     await expect(restoreArtworkObject(object, bytes, operations)).rejects.toThrow();
+  });
+
+  it("restores preserved JPEG bytes using the canonical key and MIME", async () => {
+    const { bytes, object } = await jpegFixture();
+    const operations: ArtworkRestoreOperations = { create: vi.fn(async (): Promise<"created"> => "created"), read: vi.fn() };
+    await expect(restoreArtworkObject(object, bytes, operations)).resolves.toBe("created");
+    expect(operations.create).toHaveBeenCalledWith(object.storageKey, bytes, "image/jpeg");
   });
 });

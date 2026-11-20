@@ -7,13 +7,15 @@ import type { ArtworkMediaType, ArtworkMetadata } from "./types";
 const PNG_SIGNATURE = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
 const RIFF_SIGNATURE = Uint8Array.of(82, 73, 70, 70);
 const WEBP_FORM_TYPE = Uint8Array.of(87, 69, 66, 80);
+const JPEG_SIGNATURE = Uint8Array.of(255, 216, 255);
 
-export function artworkFileExtension(mediaType: ArtworkMediaType): "png" | "webp" {
-  return mediaType === "image/png" ? "png" : "webp";
+export function artworkFileExtension(mediaType: ArtworkMediaType): "png" | "webp" | "jpg" {
+  if (mediaType === "image/png") return "png";
+  return mediaType === "image/webp" ? "webp" : "jpg";
 }
 
 export function isArtworkMediaType(value: unknown): value is ArtworkMediaType {
-  return value === "image/png" || value === "image/webp";
+  return value === "image/png" || value === "image/webp" || value === "image/jpeg";
 }
 
 export function detectArtworkMediaType(bytes: Uint8Array): ArtworkMediaType {
@@ -26,7 +28,8 @@ export function detectArtworkMediaType(bytes: Uint8Array): ArtworkMediaType {
     }
     return "image/webp";
   }
-  throw invalid("ARTWORK_UNSUPPORTED", "Artwork must be a PNG or WebP image.", 415);
+  if (startsWith(bytes, JPEG_SIGNATURE)) return "image/jpeg";
+  throw invalid("ARTWORK_UNSUPPORTED", "Artwork must be a PNG, WebP, or JPEG image.", 415);
 }
 
 export async function prepareArtwork(
@@ -39,7 +42,7 @@ export async function prepareArtwork(
     throw invalid("ARTWORK_MIME_MISMATCH", "Artwork MIME type does not match its bytes.");
   }
   if (detected === "image/png") return prepareCanonicalLosslessArtwork(bytes);
-  return validateWebpArtwork(bytes);
+  return validateExactEncodedArtwork(bytes, detected);
 }
 
 export async function validateStoredArtwork(
@@ -67,14 +70,17 @@ export async function validateStoredArtwork(
   }
 }
 
-async function validateWebpArtwork(bytes: Uint8Array): Promise<PreparedCanonicalArtwork> {
-  const metadata = await decodeArtwork(bytes, "image/webp");
+async function validateExactEncodedArtwork(
+  bytes: Uint8Array,
+  mediaType: Exclude<ArtworkMediaType, "image/png">,
+): Promise<PreparedCanonicalArtwork> {
+  const metadata = await decodeArtwork(bytes, mediaType);
   const exactBytes = new Uint8Array(bytes);
   return {
     bytes: exactBytes,
     metadata: {
       sha256: createHash("sha256").update(exactBytes).digest("hex"),
-      mediaType: "image/webp",
+      mediaType,
       byteLength: exactBytes.byteLength,
       width: metadata.width,
       height: metadata.height,
@@ -92,21 +98,26 @@ async function decodeArtwork(bytes: Uint8Array, expectedMediaType: ArtworkMediaT
       sequentialRead: true,
     });
     metadata = await decoder.metadata();
-    const expectedFormat = expectedMediaType === "image/png" ? "png" : "webp";
+    const expectedFormat = expectedMediaType === "image/png"
+      ? "png"
+      : expectedMediaType === "image/webp" ? "webp" : "jpeg";
     if (metadata.format !== expectedFormat || !metadata.width || !metadata.height) {
       throw new Error("invalid artwork metadata");
     }
     if (expectedMediaType === "image/webp" && (metadata.pages ?? 1) !== 1) {
       throw invalid("WEBP_ANIMATED_UNSUPPORTED", "Animated WebP artwork is not supported.");
     }
-    assertDimensions(metadata.width, metadata.height, expectedMediaType === "image/png" ? "PNG_INVALID" : "WEBP_INVALID");
+    const invalidCode = expectedMediaType === "image/png"
+      ? "PNG_INVALID"
+      : expectedMediaType === "image/webp" ? "WEBP_INVALID" : "JPEG_INVALID";
+    assertDimensions(metadata.width, metadata.height, invalidCode);
     const decoded = await decoder.clone().raw().toBuffer({ resolveWithObject: true });
     if (decoded.info.width !== metadata.width || decoded.info.height !== metadata.height) {
-      throw new Error("decoded WebP dimensions changed");
+      throw new Error("decoded artwork dimensions changed");
     }
   } catch (error) {
     if (error instanceof ArtworkPreparationError) throw error;
-    const label = expectedMediaType === "image/png" ? "PNG" : "WebP";
+    const label = expectedMediaType === "image/png" ? "PNG" : expectedMediaType === "image/webp" ? "WebP" : "JPEG";
     throw invalid(`${label.toUpperCase()}_INVALID`, `Failed to decode ${label} image data.`);
   }
   return { width: metadata.width!, height: metadata.height! };
