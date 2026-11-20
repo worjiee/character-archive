@@ -30,7 +30,8 @@
     "backup:create": "tsx scripts/backup-archive.ts",
     "backup:verify": "tsx scripts/verify-backup-archive.ts",
     "backup:restore": "tsx scripts/restore-archive.ts",
-    "migration:sqlite-contract": "tsx scripts/sqlite-migration-contract.ts"
+    "migration:sqlite-contract": "tsx scripts/sqlite-migration-contract.ts",
+    "migration:sqlite-ingest": "tsx scripts/sqlite-postgres-ingest.ts"
   },
   "dependencies": {
     "@prisma/adapter-pg": "^7.9.1",

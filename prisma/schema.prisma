@@ -102,6 +102,33 @@ enum FavoriteCreatorProvenance {
   DATACAT
 }
 
+enum SourceTagOrigin {
+  SOURCE
+  CUSTOM
+}
+
+enum IngestionRunStatus {
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
+enum IngestionRecordKind {
+  CHARACTER
+  LOREBOOK
+  CHARACTER_LOREBOOK
+  EXPORT_SKIPPED
+}
+
+enum IngestionDisposition {
+  CREATED
+  EXISTING
+  LINKED
+  SKIPPED
+  INVALID
+  RIGHTS_HOLD
+}
+
 model Character {
   id                    String                    @id @default(cuid())
   name                  String
@@ -258,25 +285,39 @@ model CharacterView {
 }
 
 model CharacterSource {
-  id                   String                      @id @default(cuid())
-  characterId          String
-  platform             SourcePlatform
-  externalId           String
-  externalCreatorId    String?
-  creatorName          String?
-  sourceUrl            String
-  rawData              Json?
-  firstAddedByUserId   String
-  sourceCreatedAt      DateTime?
-  sourceUpdatedAt      DateTime?
-  firstSeenAt          DateTime                    @default(now())
-  lastSyncedAt         DateTime?
-  lastSuccessfulSyncAt DateTime?
-  character            Character                   @relation(fields: [characterId], references: [id], onDelete: Cascade)
-  firstAddedBy         User                        @relation("CharacterSourceFirstAddedBy", fields: [firstAddedByUserId], references: [id], onDelete: Restrict)
-  greetings            Greeting[]
-  sourceTags           SourceTag[]
-  provenanceRecords    CharacterSourceProvenance[]
+  id                     String                      @id @default(cuid())
+  characterId            String
+  platform               SourcePlatform
+  externalId             String
+  externalCreatorId      String?
+  creatorName            String?
+  sourceUrl              String
+  rawData                Json?
+  firstAddedByUserId     String
+  sourceCreatedAt        DateTime?
+  sourceUpdatedAt        DateTime?
+  sourceFirstPublishedAt DateTime?
+  sourceExportedAt       DateTime?
+  sourceExportVersion    Int?
+  sourcePayloadSha256    String?                     @db.VarChar(64)
+  sourceIsPublic         Boolean?
+  sourceIsDeleted        Boolean?
+  sourceIsForceRemoved   Boolean?
+  sourceIsNsfw           Boolean?
+  sourceShowDefinition   Boolean?
+  sourceAvatar           String?
+  sourceRawAvatar        String?
+  sourceAvatarFile       String?
+  sourceArtworkSha256    String?                     @db.VarChar(64)
+  firstSeenAt            DateTime                    @default(now())
+  lastSyncedAt           DateTime?
+  lastSuccessfulSyncAt   DateTime?
+  character              Character                   @relation(fields: [characterId], references: [id], onDelete: Cascade)
+  firstAddedBy           User                        @relation("CharacterSourceFirstAddedBy", fields: [firstAddedByUserId], references: [id], onDelete: Restrict)
+  greetings              Greeting[]
+  sourceTags             SourceTag[]
+  provenanceRecords      CharacterSourceProvenance[]
+  ingestionRecords       IngestionRecord[]
 
   @@unique([platform, externalId])
   @@index([characterId])
@@ -307,6 +348,7 @@ model Greeting {
   characterId       String
   characterSourceId String
   externalId        String?
+  sourceKey         String?         @db.VarChar(96)
   content           String          @db.Text
   position          Int
   localPosition     Int?
@@ -315,6 +357,7 @@ model Greeting {
   character         Character       @relation(fields: [characterId], references: [id], onDelete: Cascade)
   characterSource   CharacterSource @relation(fields: [characterSourceId], references: [id], onDelete: Cascade)
 
+  @@unique([characterSourceId, sourceKey])
   @@index([characterId, position])
   @@index([characterId, externalId])
   @@index([characterSourceId, position])
@@ -519,6 +562,7 @@ model SourceTag {
   rawLabel          String
   normalizedLabel   String
   externalId        String?
+  origin            SourceTagOrigin?
   characterSource   CharacterSource @relation(fields: [characterSourceId], references: [id], onDelete: Cascade)
   tag               Tag             @relation(fields: [tagId], references: [id], onDelete: Cascade)
 
@@ -530,22 +574,82 @@ model SourceTag {
 }
 
 model Lorebook {
-  id             String              @id @default(cuid())
-  title          String
-  description    String?             @db.Text
-  externalId     String
-  sourcePlatform SourcePlatform
-  sourceUrl      String
-  rawData        Json?
-  createdAt      DateTime            @default(now())
-  updatedAt      DateTime            @updatedAt
-  lastSyncedAt   DateTime?
-  characters     CharacterLorebook[]
-  entries        LorebookEntry[]
+  id                  String              @id @default(cuid())
+  title               String
+  description         String?             @db.Text
+  externalId          String
+  sourcePlatform      SourcePlatform
+  sourceUrl           String
+  rawData             Json?
+  sourcePayloadSha256 String?             @db.VarChar(64)
+  sourceMetadata      Json?
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+  lastSyncedAt        DateTime?
+  characters          CharacterLorebook[]
+  entries             LorebookEntry[]
+  ingestionRecords    IngestionRecord[]
 
   @@unique([sourcePlatform, externalId])
   @@unique([sourcePlatform, sourceUrl])
   @@index([title])
+}
+
+model IngestionRun {
+  id                  String             @id @default(cuid())
+  sourceKind          String             @db.VarChar(64)
+  sourceFingerprint   String             @db.VarChar(64)
+  sourceFormatVersion Int
+  status              IngestionRunStatus @default(RUNNING)
+  checkpoint          Json
+  summary             Json?
+  startedAt           DateTime           @default(now())
+  completedAt         DateTime?
+  failureCode         String?            @db.VarChar(96)
+  records             IngestionRecord[]
+  sourceLedgerEntries IngestionSourceLedger[]
+
+  @@index([sourceFingerprint, startedAt])
+  @@index([status, startedAt])
+}
+
+model IngestionSourceLedger {
+  platform           SourcePlatform
+  recordKind         IngestionRecordKind
+  externalId         String
+  payloadSha256      String?              @db.VarChar(64)
+  disposition        IngestionDisposition
+  restrictionReasons Json
+  sourceMetadata     Json
+  firstSeenAt        DateTime             @default(now())
+  lastSeenAt         DateTime             @default(now())
+  lastRunId          String
+  lastRun            IngestionRun         @relation(fields: [lastRunId], references: [id], onDelete: Restrict)
+
+  @@id([platform, recordKind, externalId])
+  @@index([disposition, lastSeenAt])
+  @@index([lastRunId])
+}
+
+model IngestionRecord {
+  id                String               @id @default(cuid())
+  runId             String
+  kind              IngestionRecordKind
+  externalId        String
+  payloadSha256     String?              @db.VarChar(64)
+  disposition       IngestionDisposition
+  characterSourceId String?
+  lorebookId        String?
+  detailCode        String?              @db.VarChar(96)
+  createdAt         DateTime             @default(now())
+  run               IngestionRun         @relation(fields: [runId], references: [id], onDelete: Cascade)
+  characterSource   CharacterSource?     @relation(fields: [characterSourceId], references: [id], onDelete: SetNull)
+  lorebook          Lorebook?            @relation(fields: [lorebookId], references: [id], onDelete: SetNull)
+
+  @@unique([runId, kind, externalId])
+  @@index([kind, externalId])
+  @@index([characterSourceId])
+  @@index([lorebookId])
 }
 
 model CharacterLorebook {
