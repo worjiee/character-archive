@@ -7,7 +7,7 @@ const json = (body: string, headers: Record<string, string> = { "content-type": 
 
 describe("safe source fetch", () => {
   it("rejects private, loopback, metadata, and mapped private destinations before fetch", async () => {
-    for (const address of ["127.0.0.1", "10.0.0.5", "169.254.169.254", "::ffff:192.168.1.4"]) {
+    for (const address of ["127.0.0.1", "10.0.0.5", "169.254.169.254", "::1", "fd00::1", "::ffff:192.168.1.4"]) {
       const fetchMock = vi.fn();
       await expect(safeFetchText("https://source.example/character", {
         allowedHosts,
@@ -17,6 +17,18 @@ describe("safe source fetch", () => {
       })).rejects.toMatchObject({ code: "PRIVATE_DESTINATION" });
       expect(fetchMock).not.toHaveBeenCalled();
     }
+  });
+
+  it("fails closed when hostname resolution fails", async () => {
+    const fetchMock = vi.fn();
+    const resolutionError = new Error("synthetic DNS failure");
+    await expect(safeFetchText("https://source.example/character", {
+      allowedHosts,
+      expectedMimeTypes: ["application/json"],
+      fetch: fetchMock,
+      lookup: async () => { throw resolutionError; },
+    })).rejects.toBe(resolutionError);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("validates a redirect destination without following it in manual mode", async () => {
@@ -31,6 +43,23 @@ describe("safe source fetch", () => {
       lookup: async () => ["93.184.216.34"],
       followRedirects: false,
     })).rejects.toMatchObject({ code: "HOST_NOT_ALLOWED" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects an allowed-host redirect when its resolved destination is private", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, {
+      status: 302,
+      headers: { location: "https://source.example/private" },
+    }));
+    const lookup = vi.fn()
+      .mockResolvedValueOnce(["93.184.216.34"])
+      .mockResolvedValueOnce(["127.0.0.1"]);
+    await expect(safeFetchText("https://source.example/character", {
+      allowedHosts,
+      expectedMimeTypes: ["application/json"],
+      fetch: fetchMock,
+      lookup,
+    })).rejects.toMatchObject({ code: "PRIVATE_DESTINATION" });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 

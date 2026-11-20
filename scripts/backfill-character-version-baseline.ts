@@ -6,12 +6,7 @@ import {
   computeVersionFingerprint,
 } from "../src/lib/characters/versions";
 import { extractCcv2PromptFields } from "../src/lib/characters/tokens";
-
-const PREVIEW_URL =
-  process.env.PREVIEW_DATABASE_URL ||
-  (process.env.DATABASE_URL && !process.env.DATABASE_URL.includes("localhost")
-    ? process.env.DATABASE_URL
-    : "postgresql://postgres.ofdkiwwggzojofbxpxfr:chikpeas%40%23.@aws-0-ap-southeast-1.pooler.supabase.com:5432/postgres?sslmode=require&uselibpqcompat=true");
+import { requireExplicitEnv } from "./env-bootstrap";
 
 export interface BackfillSummary {
   totalCharacters: number;
@@ -23,8 +18,9 @@ export interface BackfillSummary {
 
 export async function runBaselineBackfill(options: { write: boolean }): Promise<BackfillSummary> {
   const { write } = options;
+  const previewDatabaseUrl = requireExplicitEnv("PREVIEW_DATABASE_URL");
   const pool = new Pool({
-    connectionString: PREVIEW_URL,
+    connectionString: previewDatabaseUrl,
     max: 2,
     connectionTimeoutMillis: 15000,
   });

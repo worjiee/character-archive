@@ -1,5 +1,3 @@
-import "./env-bootstrap";
-
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -13,6 +11,7 @@ import { computePackageDigest, verifyBackupDirectory } from "../src/lib/backup/s
 import type { BackupArtworkObject, BackupManifest } from "../src/lib/backup/types";
 import { artworkFileExtension, isArtworkMediaType, validateStoredArtwork } from "../src/lib/artwork/validation";
 import { finalArtworkStorageKey } from "../src/lib/artwork/local-store";
+import { requireDatabaseUrl } from "./env-bootstrap";
 
 function formatBytes(bytes: number): string {
   if (bytes === 0) return "0 B";
@@ -86,6 +85,7 @@ async function getGitCommitSha(): Promise<string> {
 }
 
 async function runBackup() {
+  const databaseUrl = requireDatabaseUrl();
   const startTime = Date.now();
   console.log("===============================================================");
   console.log("       CHARACTER ARCHIVE HYBRID BACKUP GENERATOR");
@@ -105,7 +105,6 @@ async function runBackup() {
   }
 
   // 2. Preflight database checks
-  const databaseUrl = process.env.DATABASE_URL!;
   console.log("[2/7] Querying catalog invariants and migration state from database...");
   const { prisma } = await import("../lib/prisma");
 

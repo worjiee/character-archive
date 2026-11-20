@@ -1,7 +1,18 @@
 import "dotenv/config";
 
-if (!process.env.DATABASE_URL || process.env.DATABASE_URL.includes("localhost")) {
-  process.env.DATABASE_URL =
-    process.env.PREVIEW_DATABASE_URL ||
-    "postgresql://postgres.ofdkiwwggzojofbxpxfr:chikpeas%40%23.@aws-0-ap-southeast-1.pooler.supabase.com:5432/postgres?sslmode=require&uselibpqcompat=true";
+type Environment = Record<string, string | undefined>;
+
+export function requireExplicitEnv(
+  name: string,
+  environment: Environment = process.env,
+): string {
+  const value = environment[name]?.trim();
+  if (!value) {
+    throw new Error(`${name} must be explicitly configured.`);
+  }
+  return value;
+}
+
+export function requireDatabaseUrl(environment: Environment = process.env): string {
+  return requireExplicitEnv("DATABASE_URL", environment);
 }

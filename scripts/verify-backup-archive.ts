@@ -1,4 +1,3 @@
-import "./env-bootstrap";
 import path from "node:path";
 import { verifyBackupDirectory } from "../src/lib/backup/service";
 

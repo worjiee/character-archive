@@ -3,9 +3,8 @@ import * as path from "path";
 import { createHash, randomBytes } from "crypto";
 
 import { Pool } from "pg";
+import { requireDatabaseUrl, requireExplicitEnv } from "./env-bootstrap";
 
-const PREVIEW_URL = process.env.PREVIEW_URL || "https://character-archive-7q9pk6d44-karls-projects-fccc69ea.vercel.app";
-const DATABASE_URL = process.env.DATABASE_URL || "postgresql://postgres.ofdkiwwggzojofbxpxfr:chikpeas%40%23.@aws-0-ap-southeast-1.pooler.supabase.com:5432/postgres?sslmode=require&uselibpqcompat=true";
 const MANIFEST_PATH = "C:\\Users\\Karl\\Downloads\\character_archive_artwork_manifest.json";
 const BLOBS_DIR = "C:\\Users\\Karl\\Downloads\\character_archive_artwork_blobs_350";
 
@@ -47,6 +46,9 @@ async function createAdminSession(pool: Pool): Promise<{ cookie: string; cleanup
 }
 
 async function main() {
+  const previewUrl = requireExplicitEnv("PREVIEW_URL");
+  const databaseUrl = requireDatabaseUrl();
+
   console.log("===============================================================");
   console.log("       SUPABASE ARTWORK PREVIEW TRANSFER PROTOCOL");
   console.log("===============================================================");
@@ -55,14 +57,14 @@ async function main() {
   if (!fs.existsSync(BLOBS_DIR)) throw new Error(`Blobs dir missing at ${BLOBS_DIR}`);
 
   const manifest: Manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, "utf8"));
-  const pool = new Pool({ connectionString: DATABASE_URL });
+  const pool = new Pool({ connectionString: databaseUrl });
   const { cookie, cleanup } = await createAdminSession(pool);
 
   try {
     console.log("✓ Admin authentication successful.");
 
   // 1. Check readiness
-  const pingRes = await fetch(`${PREVIEW_URL}/api/admin/supabase-artwork-transfer`, {
+  const pingRes = await fetch(`${previewUrl}/api/admin/supabase-artwork-transfer`, {
     headers: { Cookie: cookie },
   });
   if (!pingRes.ok) throw new Error(`Transfer endpoint ping failed: ${await pingRes.text()}`);
@@ -92,7 +94,7 @@ async function main() {
   // Check existing inventory for resume support
   const existingMap = new Map<string, number>();
   try {
-    const invRes = await fetch(`${PREVIEW_URL}/api/admin/supabase-artwork-transfer`, {
+    const invRes = await fetch(`${previewUrl}/api/admin/supabase-artwork-transfer`, {
       method: "POST",
       headers: { Cookie: cookie, "Content-Type": "application/json" },
       body: JSON.stringify({ action: "verify-inventory" }),
@@ -141,7 +143,7 @@ async function main() {
 
       // If file > 4MB, use signed direct upload to bypass Vercel serverless request body limits
       if (buf.length > 4 * 1024 * 1024) {
-        const signRes = await fetch(`${PREVIEW_URL}/api/admin/supabase-artwork-transfer`, {
+        const signRes = await fetch(`${previewUrl}/api/admin/supabase-artwork-transfer`, {
           method: "POST",
           headers: { Cookie: cookie, "Content-Type": "application/json" },
           body: JSON.stringify({ action: "sign-upload", storageKey }),
@@ -167,7 +169,7 @@ async function main() {
           throw new Error(`Direct signed upload failed for ${item.sha256} (HTTP ${directRes.status}): ${await directRes.text()}`);
         }
       } else {
-        const res = await fetch(`${PREVIEW_URL}/api/admin/supabase-artwork-transfer`, {
+        const res = await fetch(`${previewUrl}/api/admin/supabase-artwork-transfer`, {
           method: "POST",
           headers: {
             Cookie: cookie,
@@ -198,7 +200,7 @@ async function main() {
 
   // 4. Cloud verification (Zero-Egress via metadata query)
   console.log("\n[4/4] Executing zero-egress metadata catalog verification...");
-  const verifyRes = await fetch(`${PREVIEW_URL}/api/admin/supabase-artwork-transfer`, {
+  const verifyRes = await fetch(`${previewUrl}/api/admin/supabase-artwork-transfer`, {
     method: "POST",
     headers: {
       Cookie: cookie,
@@ -234,4 +236,10 @@ async function main() {
   }
 }
 
-main().catch(console.error);
+main().catch((error) => {
+  console.error(
+    "Artwork transfer failed:",
+    error instanceof Error ? error.message : "Unknown error",
+  );
+  process.exitCode = 1;
+});
