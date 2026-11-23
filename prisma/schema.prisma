@@ -129,26 +129,79 @@ enum IngestionDisposition {
   RIGHTS_HOLD
 }
 
+enum MigrationScope {
+  SESSION_CREATE
+  BATCH_REGISTER
+  UPLOAD_AUTHORIZE
+  BATCH_SEAL
+  STATUS_READ
+  RECONCILIATION_READ
+  SESSION_FINALIZE
+  SESSION_CANCEL
+}
+
+enum RemoteMigrationSessionStatus {
+  ACTIVE
+  PAUSED
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum MigrationBatchState {
+  REGISTERED
+  UPLOADING
+  SEALED
+  VERIFYING
+  PERSISTING
+  COMMITTED
+  PAUSED
+  RETRYABLE
+  FAILED
+  CANCELLED
+}
+
+enum MigrationUploadKind {
+  BUNDLE
+  ARTWORK
+  REPAIR
+}
+
+enum MigrationUploadState {
+  REGISTERED
+  UPLOADING
+  SEALED
+  VERIFIED
+  FAILED
+  CANCELLED
+}
+
+enum MigrationAuditOutcome {
+  ALLOWED
+  DENIED
+  CONFLICT
+}
+
 model Character {
-  id                    String                    @id @default(cuid())
-  name                  String
-  description           String?                   @db.Text
-  personality           String?                   @db.Text
-  scenario              String?                   @db.Text
-  exampleDialogs        String?                   @db.Text
-  avatarUrl             String?
-  nameOverride          String?
-  descriptionOverride   String?                   @db.Text
-  personalityOverride   String?                   @db.Text
-  scenarioOverride      String?                   @db.Text
-  avatarUrlOverride     String?
-  artworkSha256         String?                   @db.VarChar(64)
-  status                CharacterStatus           @default(ACTIVE)
-  publishedAt           DateTime?
-  statusBeforeDelete    CharacterStatus?
-  blockedReason         String?
-  lastCheckedAt         DateTime?
-  normalizedName        String?
+  id                        String                    @id @default(cuid())
+  name                      String
+  description               String?                   @db.Text
+  personality               String?                   @db.Text
+  scenario                  String?                   @db.Text
+  exampleDialogs            String?                   @db.Text
+  avatarUrl                 String?
+  nameOverride              String?
+  descriptionOverride       String?                   @db.Text
+  personalityOverride       String?                   @db.Text
+  scenarioOverride          String?                   @db.Text
+  avatarUrlOverride         String?
+  artworkSha256             String?                   @db.VarChar(64)
+  status                    CharacterStatus           @default(ACTIVE)
+  publishedAt               DateTime?
+  statusBeforeDelete        CharacterStatus?
+  blockedReason             String?
+  lastCheckedAt             DateTime?
+  normalizedName            String?
   contentFingerprint        String?
   currentVersionNumber      Int                       @default(1)
   currentVersionFingerprint String?                   @db.VarChar(64)
@@ -207,9 +260,9 @@ model CharacterVersion {
   createdById           String?
   createdAt             DateTime               @default(now())
 
-  character             Character              @relation(fields: [characterId], references: [id], onDelete: Cascade)
-  artwork               ArtworkAsset?          @relation(fields: [artworkSha256], references: [sha256], onDelete: Restrict)
-  createdBy             User?                  @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  character Character     @relation(fields: [characterId], references: [id], onDelete: Cascade)
+  artwork   ArtworkAsset? @relation(fields: [artworkSha256], references: [sha256], onDelete: Restrict)
+  createdBy User?         @relation(fields: [createdById], references: [id], onDelete: SetNull)
 
   @@unique([characterId, versionNumber])
   @@unique([characterId, fingerprint])
@@ -318,6 +371,7 @@ model CharacterSource {
   sourceTags             SourceTag[]
   provenanceRecords      CharacterSourceProvenance[]
   ingestionRecords       IngestionRecord[]
+  deferredLorebookLinks  IngestionDeferredLink[]
 
   @@unique([platform, externalId])
   @@index([characterId])
@@ -563,8 +617,8 @@ model SourceTag {
   normalizedLabel   String
   externalId        String?
   origin            SourceTagOrigin?
-  characterSource   CharacterSource @relation(fields: [characterSourceId], references: [id], onDelete: Cascade)
-  tag               Tag             @relation(fields: [tagId], references: [id], onDelete: Cascade)
+  characterSource   CharacterSource  @relation(fields: [characterSourceId], references: [id], onDelete: Cascade)
+  tag               Tag              @relation(fields: [tagId], references: [id], onDelete: Cascade)
 
   // A source can contribute one provenance occurrence for each canonical tag.
   // Equivalent spellings are consolidated deterministically into this row.
@@ -596,18 +650,19 @@ model Lorebook {
 }
 
 model IngestionRun {
-  id                  String             @id @default(cuid())
-  sourceKind          String             @db.VarChar(64)
-  sourceFingerprint   String             @db.VarChar(64)
-  sourceFormatVersion Int
-  status              IngestionRunStatus @default(RUNNING)
-  checkpoint          Json
-  summary             Json?
-  startedAt           DateTime           @default(now())
-  completedAt         DateTime?
-  failureCode         String?            @db.VarChar(96)
-  records             IngestionRecord[]
-  sourceLedgerEntries IngestionSourceLedger[]
+  id                     String                  @id @default(cuid())
+  sourceKind             String                  @db.VarChar(64)
+  sourceFingerprint      String                  @db.VarChar(64)
+  sourceFormatVersion    Int
+  status                 IngestionRunStatus      @default(RUNNING)
+  checkpoint             Json
+  summary                Json?
+  startedAt              DateTime                @default(now())
+  completedAt            DateTime?
+  failureCode            String?                 @db.VarChar(96)
+  records                IngestionRecord[]
+  sourceLedgerEntries    IngestionSourceLedger[]
+  remoteMigrationSession RemoteMigrationSession?
 
   @@index([sourceFingerprint, startedAt])
   @@index([status, startedAt])
@@ -650,6 +705,233 @@ model IngestionRecord {
   @@index([kind, externalId])
   @@index([characterSourceId])
   @@index([lorebookId])
+}
+
+model IngestionDeferredLink {
+  id                      String          @id @default(cuid())
+  platform                SourcePlatform  @default(JANITOR_AI)
+  characterExternalId     String
+  lorebookExternalId      String
+  characterSourceId       String?
+  lorebookId              String?
+  firstRunId              String
+  lastRunId               String
+  rightsHeld              Boolean         @default(false)
+  resolvedAt              DateTime?
+  createdAt               DateTime        @default(now())
+  updatedAt               DateTime        @updatedAt
+  characterSource         CharacterSource? @relation(fields: [characterSourceId], references: [id], onDelete: SetNull)
+
+  @@unique([platform, characterExternalId, lorebookExternalId])
+  @@index([characterExternalId, resolvedAt])
+  @@index([lorebookExternalId, resolvedAt])
+  @@index([characterSourceId, resolvedAt])
+  @@index([lastRunId])
+}
+
+model MigrationCredential {
+  id                String                     @id @default(cuid())
+  label             String                     @db.VarChar(120)
+  publicKeySpki     Bytes
+  keyFingerprint    String                     @unique @db.VarChar(64)
+  scopes            MigrationScope[]           @default([])
+  allowedPlatform   SourcePlatform             @default(JANITOR_AI)
+  notBefore         DateTime
+  expiresAt         DateTime
+  revokedAt         DateTime?
+  maxSessionRecords BigInt
+  maxSessionBytes   BigInt
+  maxBatchRecords   Int                        @default(2000)
+  maxBatchBytes     BigInt                     @default(1073741824)
+  maxRequestBytes   Int                        @default(262144)
+  createdAt         DateTime                   @default(now())
+  updatedAt         DateTime                   @updatedAt
+  sessions          RemoteMigrationSession[]
+  requestNonces     MigrationRequestNonce[]
+  auditEvents       MigrationAuditEvent[]
+  rateLimitBuckets  MigrationRateLimitBucket[]
+
+  @@index([revokedAt, expiresAt])
+}
+
+model RemoteMigrationSession {
+  id                    String                       @id @default(cuid())
+  credentialId          String
+  clientSessionId       String                       @db.VarChar(96)
+  protocolVersion       Int
+  sourcePlatform        SourcePlatform               @default(JANITOR_AI)
+  sourceContract        String                       @db.VarChar(96)
+  sourceContractVersion Int
+  sourceFingerprint     String                       @db.VarChar(64)
+  status                RemoteMigrationSessionStatus @default(ACTIVE)
+  recordQuota           BigInt
+  byteQuota             BigInt
+  recordsReserved       BigInt                       @default(0)
+  bytesReserved         BigInt                       @default(0)
+  batchQuota            Int                          @default(64)
+  batchesReserved       Int                          @default(0)
+  workerCheckpoint      Json?
+  ingestionRunId        String?                      @unique
+  sealedAt              DateTime?
+  committedAt           DateTime?
+  expiresAt             DateTime
+  lastActivityAt        DateTime                     @default(now())
+  createdAt             DateTime                     @default(now())
+  updatedAt             DateTime                     @updatedAt
+  credential            MigrationCredential          @relation(fields: [credentialId], references: [id], onDelete: Restrict)
+  ingestionRun          IngestionRun?                @relation(fields: [ingestionRunId], references: [id], onDelete: SetNull)
+  batches               MigrationBatch[]
+  persistenceLease      MigrationSessionLease?
+  auditEvents           MigrationAuditEvent[]
+
+  @@unique([credentialId, clientSessionId])
+  @@index([credentialId, status])
+  @@index([status, lastActivityAt])
+  @@index([sealedAt, status])
+}
+
+model MigrationSessionLease {
+  sessionId   String                 @id
+  leaseOwner  String                 @db.VarChar(128)
+  attempt     Int                    @default(1)
+  acquiredAt  DateTime               @default(now())
+  heartbeatAt DateTime               @default(now())
+  expiresAt   DateTime
+  session     RemoteMigrationSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([expiresAt])
+}
+
+model MigrationBatch {
+  id                  String                 @id @default(cuid())
+  sessionId           String
+  clientBatchId       String                 @db.VarChar(96)
+  sequence            Int
+  manifestSha256      String                 @db.VarChar(64)
+  payloadSha256       String                 @db.VarChar(64)
+  state               MigrationBatchState    @default(REGISTERED)
+  resumeState         MigrationBatchState?
+  recordCount         Int
+  declaredBytes       BigInt
+  manifest            Json
+  failureCode         String?                @db.VarChar(96)
+  verifiedAt          DateTime?
+  verificationSummary Json?
+  sealedAt            DateTime?
+  committedAt         DateTime?
+  createdAt           DateTime               @default(now())
+  updatedAt           DateTime               @updatedAt
+  session             RemoteMigrationSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  lease               MigrationBatchLease?
+  uploads             MigrationUpload[]
+  auditEvents         MigrationAuditEvent[]
+
+  @@unique([sessionId, clientBatchId])
+  @@unique([sessionId, sequence])
+  @@index([sessionId, state, sequence])
+  @@index([state, updatedAt])
+}
+
+model MigrationBatchLease {
+  batchId     String         @id
+  leaseOwner  String         @db.VarChar(128)
+  attempt     Int            @default(1)
+  acquiredAt  DateTime       @default(now())
+  heartbeatAt DateTime       @default(now())
+  expiresAt   DateTime
+  batch       MigrationBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+
+  @@index([expiresAt])
+}
+
+model MigrationUpload {
+  id                     String               @id @default(cuid())
+  batchId                String
+  clientUploadId         String               @db.VarChar(96)
+  kind                   MigrationUploadKind
+  state                  MigrationUploadState @default(REGISTERED)
+  stagingKey             String               @unique @db.VarChar(512)
+  declaredSha256         String               @db.VarChar(64)
+  declaredByteLength     BigInt
+  declaredMediaType      String?              @db.VarChar(64)
+  verifiedSha256         String?              @db.VarChar(64)
+  verifiedByteLength     BigInt?
+  verifiedMediaType      String?              @db.VarChar(64)
+  finalStorageKey        String?              @db.VarChar(512)
+  failureCode            String?              @db.VarChar(96)
+  authorizationExpiresAt DateTime?
+  providerUploadId       String?              @db.VarChar(512)
+  uploadMode             String?              @db.VarChar(32)
+  receivedBytes          BigInt               @default(0)
+  completedAt            DateTime?
+  createdAt              DateTime             @default(now())
+  updatedAt              DateTime             @updatedAt
+  sealedAt               DateTime?
+  verifiedAt             DateTime?
+  batch                  MigrationBatch       @relation(fields: [batchId], references: [id], onDelete: Cascade)
+
+  @@unique([batchId, clientUploadId])
+  @@index([batchId, state])
+  @@index([declaredSha256])
+}
+
+model MigrationCleanupLease {
+  leaseKey    String   @id @db.VarChar(64)
+  leaseOwner  String   @db.VarChar(128)
+  attempt     Int      @default(1)
+  acquiredAt  DateTime @default(now())
+  heartbeatAt DateTime @default(now())
+  expiresAt   DateTime
+
+  @@index([expiresAt])
+}
+
+model MigrationRateLimitBucket {
+  credentialId String
+  windowStart  DateTime
+  requestCount Int                 @default(0)
+  byteCount    BigInt              @default(0)
+  updatedAt    DateTime            @updatedAt
+  credential   MigrationCredential @relation(fields: [credentialId], references: [id], onDelete: Cascade)
+
+  @@id([credentialId, windowStart])
+  @@index([windowStart])
+}
+
+model MigrationRequestNonce {
+  credentialId  String
+  nonceHash     String              @db.VarChar(64)
+  requestIdHash String              @db.VarChar(64)
+  signedAt      DateTime
+  seenAt        DateTime            @default(now())
+  expiresAt     DateTime
+  credential    MigrationCredential @relation(fields: [credentialId], references: [id], onDelete: Cascade)
+
+  @@id([credentialId, nonceHash])
+  @@unique([credentialId, requestIdHash])
+  @@index([expiresAt])
+}
+
+model MigrationAuditEvent {
+  id                String                  @id @default(cuid())
+  credentialId      String?
+  credentialKeyHash String                  @db.VarChar(64)
+  sessionId         String?
+  batchId           String?
+  action            String                  @db.VarChar(64)
+  outcome           MigrationAuditOutcome
+  reasonCode        String?                 @db.VarChar(96)
+  requestIdHash     String?                 @db.VarChar(64)
+  metadata          Json
+  occurredAt        DateTime                @default(now())
+  credential        MigrationCredential?    @relation(fields: [credentialId], references: [id], onDelete: SetNull)
+  session           RemoteMigrationSession? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  batch             MigrationBatch?         @relation(fields: [batchId], references: [id], onDelete: SetNull)
+
+  @@index([credentialId, occurredAt])
+  @@index([sessionId, occurredAt])
+  @@index([batchId, occurredAt])
+  @@index([outcome, occurredAt])
 }
 
 model CharacterLorebook {

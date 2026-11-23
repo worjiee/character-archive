@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { Prisma, type PrismaClient } from "../../../../generated/prisma/client";
 import { LocalArtworkObjectStore } from "../../artwork/local-store";
-import type { PromotedArtwork } from "../../artwork/types";
+import type { ArtworkObjectStore, PromotedArtwork } from "../../artwork/types";
 import { prepareArtwork } from "../../artwork/validation";
 import { buildVersionFingerprintPayload, canonicalStringify, computeVersionFingerprint } from "../../characters/versions/fingerprint";
 import { buildCanonicalCharacterSnapshot } from "../../characters/versions/snapshot";
@@ -22,7 +22,8 @@ export interface IngestionOptions {
   client: PrismaClient;
   normalizedDirectory: string;
   avatarsDirectory: string;
-  artworkDirectory: string;
+  artworkDirectory?: string;
+  artworkStore?: ArtworkObjectStore;
   actorUserId: string;
   runId?: string;
   stopAfterCharacters?: number;
@@ -58,7 +59,7 @@ function sha256(value: string | Uint8Array): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
-async function contractFingerprint(directory: string): Promise<string> {
+export async function computeNormalizedContractFingerprint(directory: string): Promise<string> {
   const digest = createHash("sha256");
   for (const name of [FILES.characters, FILES.lorebooks, FILES.links, "reconciliation-report.json"]) {
     digest.update(`${name}\0`, "utf8");
@@ -142,12 +143,9 @@ export class WeightedMemoryBudget {
 }
 
 class ArtworkCoordinator {
-  private readonly store: LocalArtworkObjectStore;
   private readonly pending = new Map<string, { sourceSha256: string | null; promise: Promise<{ promoted: PromotedArtwork; artworkMs: number }> }>();
 
-  constructor(artworkDirectory: string, private readonly avatarsDirectory: string, private readonly memory: WeightedMemoryBudget) {
-    this.store = new LocalArtworkObjectStore(artworkDirectory);
-  }
+  constructor(private readonly store: ArtworkObjectStore, private readonly avatarsDirectory: string, private readonly memory: WeightedMemoryBudget) {}
 
   async prepare(value: NormalizedCharacterOutput): Promise<PreparedArtworkResult> {
     if (value.artwork.state !== "VALID" || !value.artwork.relativePath || !value.artwork.detectedMediaType) return { promoted: null, shared: false, artworkMs: 0 };
@@ -278,7 +276,10 @@ async function ingestEligibleCharacter(options: IngestionOptions, summary: Inges
   if (!content) throw new Error("ELIGIBLE_CHARACTER_CONTENT_MISSING");
 
   const databaseStarted = performance.now();
-  const result = await options.client.$transaction(async (tx) => {
+  let result: { greetingCount: number; tagCount: number } | undefined;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+   try {
+    result = await options.client.$transaction(async (tx) => {
     if (promoted) {
       const asset = await tx.artworkAsset.upsert({ where: { sha256: promoted.sha256 }, create: { sha256: promoted.sha256, mediaType: promoted.mediaType, byteLength: promoted.byteLength, width: promoted.width, height: promoted.height, storageKey: promoted.storageKey }, update: {} });
       if (asset.mediaType !== promoted.mediaType || asset.byteLength !== promoted.byteLength || asset.width !== promoted.width || asset.height !== promoted.height || asset.storageKey !== promoted.storageKey) throw new Error("ARTWORK_ASSET_CONFLICT");
@@ -297,11 +298,25 @@ async function ingestEligibleCharacter(options: IngestionOptions, summary: Inges
     if (options.failCharacterExternalId === externalId) throw new Error("SIMULATED_TRANSACTION_FAILURE");
     await tx.ingestionRecord.upsert({ where: { runId_kind_externalId: { runId: summary.runId, kind: "CHARACTER", externalId } }, create: { runId: summary.runId, kind: "CHARACTER", externalId, payloadSha256: value.source.payloadSha256, disposition: "CREATED", characterSourceId: source.id, detailCode: promoted ? null : "ARTWORK_UNAVAILABLE" }, update: {} });
     return { greetingCount: content.greetings.length, tagCount: content.tags.length };
-  }, { maxWait: 30_000, timeout: 30_000 });
+    }, { maxWait: 30_000, timeout: 30_000 });
+    break;
+   } catch (error) {
+    if (attempt >= 2 || !isTransientTransactionError(error)) throw error;
+    summary.worker.retries += 1;
+    await new Promise((resolve) => setTimeout(resolve, 100 * (attempt + 1)));
+   }
+  }
+  if (!result) throw new Error("INGESTION_TRANSACTION_RETRY_EXHAUSTED");
   summary.timingsMs.database += performance.now() - databaseStarted;
   summary.characters.created += 1;
   summary.greetingsCreated += result.greetingCount;
   summary.tagsLinked += result.tagCount;
+}
+
+function isTransientTransactionError(error: unknown): boolean {
+  const code = error && typeof error === "object" && "code" in error ? String((error as { code: unknown }).code) : "";
+  const message = error instanceof Error ? error.message : "";
+  return code === "P2028" || code === "P2034" || /Unable to start a transaction in the given time|write conflict|deadlock/i.test(message);
 }
 
 async function ingestRightsHeldCharacter(options: IngestionOptions, summary: IngestionSummary, value: NormalizedCharacterOutput): Promise<void> {
@@ -379,13 +394,20 @@ async function ingestLinks(options: IngestionOptions, summary: IngestionSummary)
       await ensureRecord(options.client, { runId: summary.runId, kind: "CHARACTER_LOREBOOK", externalId: recordId, disposition: "INVALID", detailCode: "INVALID_RELATIONSHIP" });
       continue;
     }
+    const deferred = await options.client.ingestionDeferredLink.upsert({
+      where: { platform_characterExternalId_lorebookExternalId: { platform: "JANITOR_AI", characterExternalId, lorebookExternalId } },
+      create: { platform: "JANITOR_AI", characterExternalId, lorebookExternalId, firstRunId: summary.runId, lastRunId: summary.runId },
+      update: { lastRunId: summary.runId },
+    });
     const [source, lorebook, held] = await Promise.all([
       options.client.characterSource.findUnique({ where: { platform_externalId: { platform: "JANITOR_AI", externalId: characterExternalId } } }),
       options.client.lorebook.findUnique({ where: { sourcePlatform_externalId: { sourcePlatform: "JANITOR_AI", externalId: lorebookExternalId } } }),
       options.client.ingestionSourceLedger.findUnique({ where: { platform_recordKind_externalId: { platform: "JANITOR_AI", recordKind: "CHARACTER", externalId: characterExternalId } }, select: { disposition: true } }),
     ]);
+    if (source || lorebook) await options.client.ingestionDeferredLink.update({ where: { id: deferred.id }, data: { characterSourceId: source?.id, lorebookId: lorebook?.id, lastRunId: summary.runId } });
     if (!source && held?.disposition === "RIGHTS_HOLD") {
       summary.links.rightsHeld += 1;
+      await options.client.ingestionDeferredLink.update({ where: { id: deferred.id }, data: { rightsHeld: true, resolvedAt: new Date(), lastRunId: summary.runId } });
       await ensureRecord(options.client, { runId: summary.runId, kind: "CHARACTER_LOREBOOK", externalId: recordId, disposition: "SKIPPED", detailCode: "RIGHTS_HOLD_CHARACTER", lorebookId: lorebook?.id });
       continue;
     }
@@ -397,22 +419,55 @@ async function ingestLinks(options: IngestionOptions, summary: IngestionSummary)
     const existing = await options.client.characterLorebook.findUnique({ where: { characterId_lorebookId: { characterId: source.characterId, lorebookId: lorebook.id } } });
     if (existing) summary.links.existing += 1;
     else { await options.client.characterLorebook.create({ data: { characterId: source.characterId, lorebookId: lorebook.id } }); summary.links.created += 1; }
+    await options.client.ingestionDeferredLink.update({ where: { id: deferred.id }, data: { characterSourceId: source.id, lorebookId: lorebook.id, resolvedAt: new Date(), rightsHeld: false, lastRunId: summary.runId } });
     await ensureRecord(options.client, { runId: summary.runId, kind: "CHARACTER_LOREBOOK", externalId: recordId, disposition: existing ? "EXISTING" : "LINKED", characterSourceId: source.id, lorebookId: lorebook.id });
   }
 }
 
+async function reconcileDeferredLinks(options: IngestionOptions, summary: IngestionSummary): Promise<void> {
+  let cursor: string | undefined;
+  do {
+    const pending = await options.client.ingestionDeferredLink.findMany({ where: { resolvedAt: null }, orderBy: { id: "asc" }, take: 500, ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}) });
+    if (pending.length === 0) break;
+    for (const deferred of pending) {
+      const [source, lorebook, held] = await Promise.all([
+        options.client.characterSource.findUnique({ where: { platform_externalId: { platform: "JANITOR_AI", externalId: deferred.characterExternalId } } }),
+        options.client.lorebook.findUnique({ where: { sourcePlatform_externalId: { sourcePlatform: "JANITOR_AI", externalId: deferred.lorebookExternalId } } }),
+        options.client.ingestionSourceLedger.findUnique({ where: { platform_recordKind_externalId: { platform: "JANITOR_AI", recordKind: "CHARACTER", externalId: deferred.characterExternalId } }, select: { disposition: true } }),
+      ]);
+      if (!source && held?.disposition === "RIGHTS_HOLD") {
+        await options.client.ingestionDeferredLink.update({ where: { id: deferred.id }, data: { rightsHeld: true, resolvedAt: new Date(), lastRunId: summary.runId, lorebookId: lorebook?.id } });
+      } else if (source && lorebook) {
+        const created = await options.client.characterLorebook.createMany({ data: [{ characterId: source.characterId, lorebookId: lorebook.id }], skipDuplicates: true });
+        summary.links.created += created.count;
+        await options.client.ingestionDeferredLink.update({ where: { id: deferred.id }, data: { characterSourceId: source.id, lorebookId: lorebook.id, resolvedAt: new Date(), lastRunId: summary.runId } });
+      }
+    }
+    cursor = pending.at(-1)?.id;
+  } while (cursor);
+}
+
 async function captureBaselines(options: IngestionOptions, summary: IngestionSummary): Promise<void> {
-  const sources = await options.client.characterSource.findMany({ where: { platform: "JANITOR_AI", ingestionRecords: { some: { runId: summary.runId, kind: "CHARACTER", disposition: "CREATED" } } }, include: { character: { include: { greetings: true, tags: { include: { tag: true } }, lorebooks: { include: { lorebook: true } }, versions: { select: { id: true }, take: 1 } } } } });
-  for (const source of sources) {
-    if (source.character.versions.length > 0) continue;
+  let cursor: string | undefined;
+  do {
+    const sources = await options.client.characterSource.findMany({ where: { platform: "JANITOR_AI", character: { status: "QUARANTINED" }, deferredLorebookLinks: { none: { resolvedAt: null } } }, take: 250, orderBy: { id: "asc" }, ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}), include: { character: { include: { greetings: true, tags: { include: { tag: true } }, lorebooks: { include: { lorebook: true } }, versions: { orderBy: { versionNumber: "asc" } } } } } });
+    if (sources.length === 0) break;
+    for (const source of sources) {
     const input = { name: source.character.name, description: source.character.description, personality: source.character.personality, scenario: source.character.scenario, exampleDialogs: source.character.exampleDialogs, artworkSha256: source.character.artworkSha256, tokenCount: source.character.tokenCount, permanentTokenCount: source.character.permanentTokenCount, createdAt: source.character.createdAt, greetings: source.character.greetings, tags: source.character.tags.map(({ tag }) => tag), lorebooks: source.character.lorebooks.map(({ lorebook }) => ({ externalId: lorebook.externalId, title: lorebook.title, description: lorebook.description, sourcePlatform: lorebook.sourcePlatform, sourceUrl: lorebook.sourceUrl, entries: [] })), sources: [{ platform: source.platform, externalId: source.externalId, sourceUrl: source.sourceUrl, externalCreatorId: source.externalCreatorId, creatorName: source.creatorName, sourceCreatedAt: source.sourceCreatedAt, sourceUpdatedAt: source.sourceUpdatedAt }] };
     const snapshot = buildCanonicalCharacterSnapshot(input);
     const fingerprint = computeVersionFingerprint(buildVersionFingerprintPayload(input));
     const started = performance.now();
-    await options.client.$transaction(async (tx) => captureInitialVersionInTransaction(tx, { characterId: source.characterId, origin: "BASELINE", candidateSnapshot: snapshot, candidateFingerprint: fingerprint, changeSummary: "SQLite migration baseline", createdById: options.actorUserId }), { maxWait: 30_000, timeout: 30_000 });
+    const existing = source.character.versions;
+    if (existing.length === 0) {
+      await options.client.$transaction(async (tx) => captureInitialVersionInTransaction(tx, { characterId: source.characterId, origin: "BASELINE", candidateSnapshot: snapshot, candidateFingerprint: fingerprint, changeSummary: "SQLite migration baseline", createdById: options.actorUserId }), { maxWait: 30_000, timeout: 30_000 });
+      summary.versionsCreated += 1;
+    } else if (existing.length === 1 && existing[0].origin === "BASELINE" && existing[0].changeSummary === "SQLite migration baseline" && existing[0].fingerprint !== fingerprint) {
+      await options.client.characterVersion.update({ where: { id: existing[0].id }, data: { snapshot: json(snapshot), fingerprint, artworkSha256: source.character.artworkSha256, tokenCount: source.character.tokenCount, permanentTokenCount: source.character.permanentTokenCount } });
+    }
     summary.timingsMs.database += performance.now() - started;
-    summary.versionsCreated += 1;
-  }
+    }
+    cursor = sources.at(-1)?.id;
+  } while (cursor);
 }
 
 export async function ingestNormalizedSqliteExport(options: IngestionOptions): Promise<IngestionSummary> {
@@ -422,7 +477,7 @@ export async function ingestNormalizedSqliteExport(options: IngestionOptions): P
   const memoryBudgetBytes = boundedInteger(options.memoryBudgetBytes, DEFAULT_MEMORY_BUDGET_BYTES, 32 * 1024 * 1024, 4 * 1024 * 1024 * 1024);
   const actor = await options.client.user.findUnique({ where: { id: options.actorUserId }, select: { id: true } });
   if (!actor) throw new Error("INGESTION_ACTOR_NOT_FOUND");
-  const fingerprint = await contractFingerprint(options.normalizedDirectory);
+  const fingerprint = await computeNormalizedContractFingerprint(options.normalizedDirectory);
   let resumed = false;
   let run;
   if (options.runId) {
@@ -436,7 +491,8 @@ export async function ingestNormalizedSqliteExport(options: IngestionOptions): P
   }
   const summary = emptySummary(run.id, resumed, concurrency, memoryBudgetBytes);
   const memory = new WeightedMemoryBudget(memoryBudgetBytes);
-  const artwork = new ArtworkCoordinator(options.artworkDirectory, options.avatarsDirectory, memory);
+  const artworkStore = options.artworkStore ?? new LocalArtworkObjectStore(options.artworkDirectory);
+  const artwork = new ArtworkCoordinator(artworkStore, options.avatarsDirectory, memory);
   const finishMetrics = () => {
     const usage = process.resourceUsage();
     summary.durationMs = Math.round(performance.now() - started);
@@ -451,6 +507,7 @@ export async function ingestNormalizedSqliteExport(options: IngestionOptions): P
     summary.worker.peakEstimatedBytes = memory.peakBytes;
     if (!summary.interrupted) {
       await ingestLinks(options, summary);
+      await reconcileDeferredLinks(options, summary);
       await captureBaselines(options, summary);
       finishMetrics();
       await options.client.ingestionRun.update({ where: { id: run.id }, data: { status: "COMPLETED", completedAt: new Date(), checkpoint: json({ phase: "COMPLETED" }), summary: json(summary) } });

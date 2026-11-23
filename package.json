@@ -31,9 +31,16 @@
     "backup:verify": "tsx scripts/verify-backup-archive.ts",
     "backup:restore": "tsx scripts/restore-archive.ts",
     "migration:sqlite-contract": "tsx scripts/sqlite-migration-contract.ts",
-    "migration:sqlite-ingest": "tsx scripts/sqlite-postgres-ingest.ts"
+    "migration:sqlite-ingest": "tsx scripts/sqlite-postgres-ingest.ts",
+    "migration:transport-server": "tsx scripts/migration-control-service.ts",
+    "migration:remote-upload": "tsx scripts/sqlite-remote-upload.ts",
+    "migration:persistence-worker": "tsx scripts/migration-persistence-worker.ts",
+    "migration:cleanup-worker": "tsx scripts/migration-cleanup-worker.ts",
+    "migration:credential-admin": "tsx scripts/migration-credential-admin.ts"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1175.0",
+    "@aws-sdk/s3-request-presigner": "^3.1175.0",
     "@prisma/adapter-pg": "^7.9.1",
     "@prisma/client": "^7.9.1",
     "@vercel/blob": "^2.8.0",
