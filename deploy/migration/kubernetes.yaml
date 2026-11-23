@@ -1,0 +1,73 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: character-archive-migration-control
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: character-archive-migration-control }
+  template:
+    metadata:
+      labels: { app: character-archive-migration-control }
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: control
+          image: character-archive-migration-control:local
+          ports: [{ name: http, containerPort: 8787 }]
+          envFrom: [{ secretRef: { name: character-archive-migration-runtime } }]
+          env:
+            - { name: MIGRATION_LISTEN_HOST, value: "0.0.0.0" }
+            - { name: MIGRATION_LISTEN_PORT, value: "8787" }
+            - { name: MIGRATION_ENABLE_REMOTE_LISTENER, value: "true" }
+          readinessProbe: { httpGet: { path: /readyz, port: http }, periodSeconds: 5 }
+          livenessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 10 }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, runAsNonRoot: true, capabilities: { drop: ["ALL"] } }
+          resources:
+            requests: { cpu: "250m", memory: "256Mi", ephemeral-storage: "256Mi" }
+            limits: { cpu: "1", memory: "512Mi", ephemeral-storage: "1Gi" }
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: character-archive-migration-worker-template
+spec:
+  backoffLimit: 3
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: worker
+          image: character-archive-migration-worker:local
+          envFrom: [{ secretRef: { name: character-archive-migration-runtime } }]
+          volumeMounts: [{ name: work, mountPath: /var/lib/character-archive/work }]
+          securityContext: { allowPrivilegeEscalation: false, runAsNonRoot: true, capabilities: { drop: ["ALL"] } }
+          resources:
+            requests: { cpu: "1", memory: "1Gi", ephemeral-storage: "4Gi" }
+            limits: { cpu: "2", memory: "2Gi", ephemeral-storage: "8Gi" }
+      volumes: [{ name: work, emptyDir: { sizeLimit: "8Gi" } }]
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: character-archive-migration-cleanup
+spec:
+  schedule: "17 * * * *"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          containers:
+            - name: cleanup
+              image: character-archive-migration-cleanup:local
+              envFrom: [{ secretRef: { name: character-archive-migration-runtime } }]
+              env: [{ name: MIGRATION_WORK_ROOT, value: /var/lib/character-archive/work }]
+              securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, runAsNonRoot: true, capabilities: { drop: ["ALL"] } }
+              resources:
+                requests: { cpu: "100m", memory: "128Mi", ephemeral-storage: "128Mi" }
+                limits: { cpu: "500m", memory: "256Mi", ephemeral-storage: "512Mi" }
