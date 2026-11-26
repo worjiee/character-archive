@@ -45,6 +45,7 @@
     "@prisma/client": "^7.9.1",
     "@vercel/blob": "^2.8.0",
     "@wasm-codecs/oxipng": "^1.0.1",
+    "dotenv": "^17.4.2",
     "fflate": "^0.8.3",
     "gpt-tokenizer": "^4.0.0",
     "next": "16.4.6",
@@ -52,7 +53,8 @@
     "pngjs": "^7.0.0",
     "react": "19.2.8",
     "react-dom": "19.2.8",
-    "sharp": "^0.35.5"
+    "sharp": "^0.35.5",
+    "tsx": "^4.23.12"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",
@@ -60,12 +62,10 @@
     "@types/pngjs": "^6.0.5",
     "@types/react": "^19",
     "@types/react-dom": "^19",
-    "dotenv": "^17.4.2",
     "eslint": "^9",
     "eslint-config-next": "16.3.1",
     "prisma": "^7.9.1",
     "tailwindcss": "^4",
-    "tsx": "^4.23.12",
     "typescript": "^5",
     "vitest": "^4.1.10"
   }

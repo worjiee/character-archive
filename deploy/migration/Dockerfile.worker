@@ -1,15 +1,55 @@
-FROM node:22.23.0-bookworm-slim AS build
+# syntax=docker/dockerfile:1.19
+FROM node:22.23.0-bookworm-slim AS dependencies
 WORKDIR /app
 COPY package.json package-lock.json prisma.config.ts ./
-COPY prisma ./prisma
-RUN npm ci
-COPY . .
-RUN npm run typecheck
+COPY prisma/schema.prisma ./prisma/schema.prisma
+COPY prisma/migrations ./prisma/migrations
+RUN npm ci \
+    && npm pkg delete devDependencies \
+    && npm pkg delete dependencies.@vercel/blob dependencies.fflate dependencies.gpt-tokenizer dependencies.next dependencies.react dependencies.react-dom \
+    && npm install --omit=dev --omit=peer --ignore-scripts \
+    && npm cache clean --force
+RUN find node_modules -type f \( \
+      -name '*.map' -o -name '*.test.js' -o -name '*.test.mjs' -o -name '*.test.cjs' -o \
+      -name '*.test.ts' -o -name '*.spec.js' -o -name '*.spec.mjs' -o -name '*.spec.cjs' -o -name '*.spec.ts' -o \
+      -iname 'README*' \
+    \) -delete \
+    && if [ -d node_modules/.cache ]; then find node_modules/.cache -type f -delete; fi \
+    && if [ -d node_modules/@types ]; then find node_modules/@types -type f -delete; fi \
+    && find node_modules -depth -type d -empty -delete
 
-FROM node:22.23.0-bookworm-slim
-ENV NODE_ENV=production
+FROM node:22.23.0-bookworm-slim AS runtime
+ENV NODE_ENV=production \
+    HOME=/tmp
 WORKDIR /app
-RUN groupadd --system archive && useradd --system --gid archive --uid 10001 archive && mkdir -p /var/lib/character-archive/work && chown -R archive:archive /var/lib/character-archive
-COPY --from=build --chown=archive:archive /app /app
-USER archive
-CMD ["npm", "run", "migration:persistence-worker", "--"]
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --only-upgrade \
+      apt base-files libapt-pkg6.0 liblzma5 libpcre2-8-0 perl-base tzdata \
+    && rm -rf /var/lib/apt/lists/* \
+      /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+      /usr/local/include/node /opt/yarn-v1.22.22 \
+    && rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+      /usr/local/bin/yarn /usr/local/bin/yarnpkg \
+    && groupadd --gid 10001 archive \
+    && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin archive \
+    && chmod 0755 /app
+RUN install -d -m 0700 -o archive -g archive /var/lib/character-archive/work
+COPY --from=dependencies --chown=root:archive --chmod=0440 /app/package.json /app/package-lock.json ./
+COPY --from=dependencies --chown=root:archive --chmod=0550 /app/node_modules ./node_modules
+COPY --from=dependencies --chown=root:archive --chmod=0550 /app/generated/prisma ./generated/prisma
+COPY --chown=root:archive --chmod=0550 prisma/schema.prisma ./prisma/schema.prisma
+COPY --chown=root:archive --chmod=0550 prisma/migrations ./prisma/migrations
+COPY --chown=root:archive --chmod=0550 scripts/migration-persistence-worker.ts ./scripts/migration-persistence-worker.ts
+COPY --chown=root:archive --chmod=0550 src/lib/migration-protocol ./src/lib/migration-protocol
+COPY --chown=root:archive --chmod=0550 src/lib/migration-transport ./src/lib/migration-transport
+COPY --chown=root:archive --chmod=0550 src/lib/migration-worker ./src/lib/migration-worker
+COPY --chown=root:archive --chmod=0550 src/lib/artwork/local-store.ts src/lib/artwork/supabase-store.ts src/lib/artwork/optimizer.ts src/lib/artwork/types.ts src/lib/artwork/validation.ts ./src/lib/artwork/
+COPY --chown=root:archive --chmod=0550 src/lib/importers/artifacts/limits.ts ./src/lib/importers/artifacts/limits.ts
+COPY --chown=root:archive --chmod=0550 src/lib/importers/janitor/normalize.ts src/lib/importers/janitor/normalize-source-text.ts src/lib/importers/janitor/parse-url.ts src/lib/importers/janitor/types.ts ./src/lib/importers/janitor/
+COPY --chown=root:archive --chmod=0550 src/lib/importers/sqlite-contract ./src/lib/importers/sqlite-contract
+COPY --chown=root:archive --chmod=0550 src/lib/importers/sqlite-ingestion ./src/lib/importers/sqlite-ingestion
+COPY --chown=root:archive --chmod=0550 src/lib/importers/source-identifiers.ts src/lib/importers/types.ts ./src/lib/importers/
+COPY --chown=root:archive --chmod=0550 src/lib/characters/versions/capture.ts src/lib/characters/versions/fingerprint.ts src/lib/characters/versions/snapshot.ts src/lib/characters/versions/types.ts ./src/lib/characters/versions/
+COPY --chown=root:archive --chmod=0550 src/lib/source-prose.ts ./src/lib/source-prose.ts
+USER 10001:10001
+CMD ["./node_modules/.bin/tsx", "scripts/migration-persistence-worker.ts"]
