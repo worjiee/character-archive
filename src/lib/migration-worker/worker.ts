@@ -80,6 +80,7 @@ export async function persistRemoteMigrationSession(options: MigrationPersistenc
   await acquireSessionLease(options.client, session.id, workerId, leaseMs);
 
   const controller = new AbortController(); let heartbeatError: unknown; let heartbeatRunning = false;
+  if (options.signal?.aborted) controller.abort();
   const heartbeat = async () => { if (heartbeatRunning) return; heartbeatRunning = true; try { const updated = await options.client.migrationSessionLease.updateMany({ where: { sessionId: session.id, leaseOwner: workerId }, data: { heartbeatAt: new Date(), expiresAt: new Date(Date.now() + leaseMs) } }); if (updated.count !== 1) throw new MigrationWorkerError("MIGRATION_LEASE_LOST"); } catch (error) { heartbeatError = error; controller.abort(); } finally { heartbeatRunning = false; } };
   const timer = setInterval(() => void heartbeat(), heartbeatMs); timer.unref();
   const memoryTimer = setInterval(() => { try { enforceMemoryThreshold(process.memoryUsage().rss, memoryHardLimit); } catch (error) { heartbeatError = error; controller.abort(); } }, 500); memoryTimer.unref();
@@ -94,7 +95,10 @@ export async function persistRemoteMigrationSession(options: MigrationPersistenc
     for (let start = 0; start < session.batches.length; start += leaseWindow) {
       const window = session.batches.slice(start, start + leaseWindow); const acquired: string[] = [];
       try {
-        for (const batch of window) { await acquireLease(options.client, batch.id, workerId, leaseMs); acquired.push(batch.id); }
+        for (const batch of window) {
+          if (controller.signal.aborted) throw heartbeatError ?? new MigrationWorkerError("MIGRATION_WORKER_INTERRUPTED");
+          await acquireLease(options.client, batch.id, workerId, leaseMs); acquired.push(batch.id);
+        }
         for (const batch of window) {
           if (controller.signal.aborted) throw heartbeatError ?? new MigrationWorkerError("MIGRATION_WORKER_INTERRUPTED");
           const upload = batch.uploads.find((value) => value.kind === "BUNDLE" && value.state === "VERIFIED");

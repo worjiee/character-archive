@@ -7,6 +7,7 @@ import { createInterface } from "node:readline";
 import { runSqliteMigrationContract, type NormalizedCharacterOutput } from "../src/lib/importers/sqlite-contract";
 import { canonicalJson, sha256Hex } from "../src/lib/migration-protocol";
 import { createDeterministicBundle, MigrationTransportClient, readCheckpoint, requiresSessionRollover, writeCheckpoint, type BundleSourceEntry, type UploadAuthorization, type UploaderCheckpoint } from "../src/lib/migration-transport";
+import { prepareNormalizedOutput } from "../src/lib/migration-transport/uploader-normalization";
 
 async function main(): Promise<void> {
 const args = parseArgs(process.argv.slice(2));
@@ -23,9 +24,16 @@ const sessionRecordQuota = boundedArg(args, "session-records", 10_000, 1, 10_000
 const sessionBatchLimit = boundedArg(args, "session-batches", 64, 1, 64);
 await mkdir(workDirectory, { recursive: true, mode: 0o700 });
 const normalizedDirectory = path.join(workDirectory, "normalized");
-const contract = await runSqliteMigrationContract({ databasePath, avatarsDirectory, outputDirectory: normalizedDirectory, batchSize: 500 });
 const sourceFingerprint = await hashFile(databasePath);
 const checkpoint = await readCheckpoint(checkpointPath, sourceFingerprint);
+const contract = await prepareNormalizedOutput({
+  normalizedDirectory,
+  metadataPath: path.join(workDirectory, "normalized-output.json"),
+  checkpointPath,
+  sourceFingerprint,
+  checkpoint,
+  generate: async () => await runSqliteMigrationContract({ databasePath, avatarsDirectory, outputDirectory: normalizedDirectory, batchSize: 500 }),
+});
 const client = new MigrationTransportClient(server, credentialId, privateKey);
 
 let globalSequence = 0;
@@ -55,7 +63,9 @@ for (const dataset of datasets) {
     const artwork = record.artwork;
     if (!record.disposition.creativeTextEmitted || artwork.state !== "VALID" || !artwork.relativePath || !artwork.sourceSha256 || seenArtwork.has(artwork.sourceSha256)) continue;
     seenArtwork.add(artwork.sourceSha256);
-    entries.push({ path: `artwork/${artwork.sourceSha256}.${artwork.canonicalExtension}`, kind: "ARTWORK", bytes: await readFile(path.resolve(avatarsDirectory, ...artwork.relativePath.split("/"))) });
+    const artworkBytes = await readFile(path.resolve(avatarsDirectory, ...artwork.relativePath.split("/")));
+    if (artworkBytes.byteLength !== artwork.byteLength || sha256Hex(artworkBytes) !== artwork.sourceSha256) throw new Error("MIGRATION_SOURCE_ARTWORK_CHANGED");
+    entries.push({ path: `artwork/${artwork.sourceSha256}.${artwork.canonicalExtension}`, kind: "ARTWORK", bytes: artworkBytes });
   }
   const bundle = createDeterministicBundle(entries);
   const bundlePath = path.join(workDirectory, `${clientBatchId}.bundle`);

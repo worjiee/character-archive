@@ -4,6 +4,7 @@ import path from "node:path";
 export interface UploaderCheckpoint {
   version: 2;
   sourceFingerprint: string;
+  normalizedContractFingerprint?: string;
   sessions: Record<string, { sessionId?: string; records: number; bytes: number; batches: number; finalized: boolean }>;
   batches: Record<string, { sessionKey?: string; batchId?: string; uploadId?: string; offset: number; sealed: boolean }>;
 }

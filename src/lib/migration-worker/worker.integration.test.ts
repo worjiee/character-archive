@@ -11,14 +11,16 @@ import { canonicalJson, sha256Hex } from "../migration-protocol";
 import { createDeterministicBundle, LocalResumableStagingStorage } from "../migration-transport";
 import { enforceMemoryThreshold, persistRemoteMigrationSession } from "./worker";
 import { cleanupAbandonedMigrationData } from "./cleanup";
+import { createIsolatedPostgresDatabase, type IsolatedPostgresDatabase } from "../testing/isolated-postgres";
 
 const connectionString = process.env.MIGRATION_WORKER_TEST_DATABASE_URL;
 const suite = connectionString ? describe : describe.skip;
 
 suite("V3.3 persistence worker", () => {
   let pool: Pool, client: PrismaClient, root: string, storage: LocalResumableStagingStorage, actorUserId: string;
-  beforeAll(async () => { pool = new Pool({ connectionString, max: 8 }); client = new PrismaClient({ adapter: new PrismaPg(pool, { disposeExternalPool: false }) }); root = await mkdtemp(path.join(os.tmpdir(), "migration-worker-test-")); storage = new LocalResumableStagingStorage(path.join(root, "staging")); });
-  afterAll(async () => { await client.$disconnect(); await pool.end(); await rm(root, { recursive: true, force: true }); });
+  let database: IsolatedPostgresDatabase;
+  beforeAll(async () => { database = await createIsolatedPostgresDatabase(connectionString!, "worker-persistence"); pool = new Pool({ connectionString: database.connectionString, max: 8 }); client = new PrismaClient({ adapter: new PrismaPg(pool, { disposeExternalPool: false }) }); root = await mkdtemp(path.join(os.tmpdir(), "migration-worker-test-")); storage = new LocalResumableStagingStorage(path.join(root, "staging")); });
+  afterAll(async () => { await client.$disconnect(); await pool.end(); await database.dispose(); await rm(root, { recursive: true, force: true }); });
   beforeEach(async () => {
     await client.migrationAuditEvent.deleteMany(); await client.migrationRequestNonce.deleteMany(); await client.migrationRateLimitBucket.deleteMany(); await client.migrationCleanupLease.deleteMany(); await client.migrationBatchLease.deleteMany(); await client.migrationSessionLease.deleteMany(); await client.migrationUpload.deleteMany(); await client.migrationBatch.deleteMany(); await client.remoteMigrationSession.deleteMany(); await client.ingestionDeferredLink.deleteMany(); await client.ingestionRecord.deleteMany(); await client.ingestionSourceLedger.deleteMany(); await client.ingestionRun.deleteMany(); await client.characterVersion.deleteMany(); await client.characterLorebook.deleteMany(); await client.sourceTag.deleteMany(); await client.characterTag.deleteMany(); await client.greeting.deleteMany(); await client.characterSource.deleteMany(); await client.character.deleteMany(); await client.lorebook.deleteMany(); await client.artworkAsset.deleteMany(); await client.migrationCredential.deleteMany(); await client.user.deleteMany();
     const actor = await client.user.create({ data: { id: "migration-worker-actor", username: "Migration Worker", normalizedUsername: "migration-worker", passwordHash: "synthetic-not-a-real-password", role: "ADMIN" } }); actorUserId = actor.id;
@@ -51,6 +53,26 @@ suite("V3.3 persistence worker", () => {
     await expect(persistRemoteMigrationSession(options(sessionId, { temporaryDiskBudgetBytes: 64 * 1024 * 1024 }))).rejects.toThrow("MIGRATION_TEMPORARY_DISK_QUOTA_EXCEEDED");
     expect(() => enforceMemoryThreshold(256 * 1024 * 1024, 128 * 1024 * 1024)).toThrow("MIGRATION_MEMORY_LIMIT_EXCEEDED");
     expect(await client.character.count()).toBe(0);
+  });
+
+  it("interrupts gracefully, stops before new work, and releases owned leases", async () => {
+    const sessionId = await seedSession();
+    const alreadyStopped = new AbortController(); alreadyStopped.abort();
+    await expect(persistRemoteMigrationSession(options(sessionId, { signal: alreadyStopped.signal, workerId: "graceful-prestart" }))).rejects.toThrow("MIGRATION_WORKER_INTERRUPTED");
+    expect(await client.migrationSessionLease.count({ where: { sessionId } })).toBe(0);
+    expect(await client.migrationBatchLease.count()).toBe(0);
+    expect(await client.character.count()).toBe(0);
+
+    const controller = new AbortController(); let materializations = 0;
+    const interruptingStorage = new Proxy(storage, { get(target, property, receiver) {
+      if (property === "materialize") return async (...args: Parameters<typeof storage.materialize>) => { materializations += 1; await target.materialize(...args); controller.abort(); };
+      return Reflect.get(target, property, receiver);
+    } });
+    await expect(persistRemoteMigrationSession({ ...options(sessionId), staging: interruptingStorage, signal: controller.signal, workerId: "graceful-active" })).rejects.toThrow("MIGRATION_WORKER_INTERRUPTED");
+    expect(materializations).toBe(1);
+    expect(await client.migrationSessionLease.count({ where: { sessionId } })).toBe(0);
+    expect(await client.migrationBatchLease.count()).toBe(0);
+    expect(await client.migrationBatch.count({ where: { sessionId, state: "RETRYABLE" } })).toBe(1);
   });
 
   it("retries cleanup failures and never targets committed evidence", async () => {

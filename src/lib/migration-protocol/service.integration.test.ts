@@ -7,6 +7,7 @@ import { sha256Hex } from "./canonical";
 import { createRemoteMigrationSession, registerMigrationBatch, transitionMigrationBatch } from "./service";
 import type { AuthenticatedMigrationPrincipal } from "./types";
 import { manifest } from "./validation.test";
+import { createIsolatedPostgresDatabase, type IsolatedPostgresDatabase } from "../testing/isolated-postgres";
 
 const connectionString = process.env.MIGRATION_PROTOCOL_TEST_DATABASE_URL;
 const suite = connectionString ? describe : describe.skip;
@@ -16,15 +17,18 @@ suite("remote migration database concurrency", () => {
   let client: PrismaClient;
   let principal: AuthenticatedMigrationPrincipal;
   let sessionId: string;
+  let database: IsolatedPostgresDatabase;
 
-  beforeAll(() => {
-    pool = new Pool({ connectionString, max: 8 });
+  beforeAll(async () => {
+    database = await createIsolatedPostgresDatabase(connectionString!, "protocol-service");
+    pool = new Pool({ connectionString: database.connectionString, max: 8 });
     client = new PrismaClient({ adapter: new PrismaPg(pool, { disposeExternalPool: false }) });
   });
 
   afterAll(async () => {
     await client.$disconnect();
     await pool.end();
+    await database.dispose();
   });
 
   beforeEach(async () => {

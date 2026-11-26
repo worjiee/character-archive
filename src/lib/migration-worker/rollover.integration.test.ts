@@ -8,14 +8,16 @@ import { PrismaClient } from "../../../generated/prisma/client";
 import { ingestNormalizedSqliteExport } from "../importers/sqlite-ingestion";
 import type { CharacterLorebookLinkOutput, NormalizedCharacterOutput, NormalizedLorebookOutput } from "../importers/sqlite-contract";
 import { requiresSessionRollover } from "../migration-transport";
+import { createIsolatedPostgresDatabase, type IsolatedPostgresDatabase } from "../testing/isolated-postgres";
 
 const connectionString = process.env.MIGRATION_WORKER_TEST_DATABASE_URL;
 const suite = connectionString ? describe : describe.skip;
 
 suite("V3.4B multi-session rollover integrity", () => {
   let pool: Pool; let client: PrismaClient; let root: string; let actorUserId: string;
-  beforeAll(async () => { pool = new Pool({ connectionString, max: 4 }); client = new PrismaClient({ adapter: new PrismaPg(pool, { disposeExternalPool: false }) }); root = await mkdtemp(path.join(os.tmpdir(), "rollover-integrity-")); });
-  afterAll(async () => { await client.$disconnect(); await pool.end(); await rm(root, { recursive: true, force: true }); });
+  let database: IsolatedPostgresDatabase;
+  beforeAll(async () => { database = await createIsolatedPostgresDatabase(connectionString!, "worker-rollover"); pool = new Pool({ connectionString: database.connectionString, max: 4 }); client = new PrismaClient({ adapter: new PrismaPg(pool, { disposeExternalPool: false }) }); root = await mkdtemp(path.join(os.tmpdir(), "rollover-integrity-")); });
+  afterAll(async () => { await client.$disconnect(); await pool.end(); await database.dispose(); await rm(root, { recursive: true, force: true }); });
   beforeEach(async () => {
     await client.ingestionDeferredLink.deleteMany(); await client.ingestionRecord.deleteMany(); await client.ingestionSourceLedger.deleteMany(); await client.ingestionRun.deleteMany(); await client.characterVersion.deleteMany(); await client.characterLorebook.deleteMany(); await client.sourceTag.deleteMany(); await client.characterTag.deleteMany(); await client.greeting.deleteMany(); await client.characterSource.deleteMany(); await client.character.deleteMany(); await client.lorebook.deleteMany(); await client.artworkAsset.deleteMany(); await client.user.deleteMany();
     actorUserId = (await client.user.create({ data: { id: "rollover-actor", username: "Rollover Actor", normalizedUsername: "rollover actor", passwordHash: "synthetic", role: "ADMIN" } })).id;

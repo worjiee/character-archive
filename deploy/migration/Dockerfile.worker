@@ -52,4 +52,4 @@ COPY --chown=root:archive --chmod=0550 src/lib/importers/source-identifiers.ts s
 COPY --chown=root:archive --chmod=0550 src/lib/characters/versions/capture.ts src/lib/characters/versions/fingerprint.ts src/lib/characters/versions/snapshot.ts src/lib/characters/versions/types.ts ./src/lib/characters/versions/
 COPY --chown=root:archive --chmod=0550 src/lib/source-prose.ts ./src/lib/source-prose.ts
 USER 10001:10001
-CMD ["./node_modules/.bin/tsx", "scripts/migration-persistence-worker.ts"]
+CMD ["node", "--import", "tsx", "scripts/migration-persistence-worker.ts"]

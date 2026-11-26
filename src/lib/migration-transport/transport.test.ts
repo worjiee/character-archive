@@ -18,7 +18,9 @@ describe("local resumable migration transport", () => {
     const token = issueUploadToken(claims, secret);
     expect(verifyUploadToken(token, secret, claims.expiresAt - 1)).toEqual(claims);
     expect(() => verifyUploadToken(token, secret, claims.expiresAt)).toThrow("MIGRATION_UPLOAD_TOKEN_EXPIRED");
-    expect(() => verifyUploadToken(`${token.slice(0, -1)}x`, secret)).toThrow("MIGRATION_UPLOAD_TOKEN_INVALID");
+    const replacement = token.endsWith("x") ? "y" : "x";
+    expect(() => verifyUploadToken(`${token.slice(0, -1)}${replacement}`, secret)).toThrow("MIGRATION_UPLOAD_TOKEN_INVALID");
+    expect(() => verifyUploadToken(`${token}.malformed`, secret)).toThrow("MIGRATION_UPLOAD_TOKEN_INVALID");
   });
 
   it("resumes by exact offset and atomically finalizes matching bytes", async () => {

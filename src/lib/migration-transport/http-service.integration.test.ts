@@ -12,17 +12,19 @@ import { createDeterministicBundle } from "./bundle";
 import { MigrationTransportClient } from "./client";
 import { createMigrationHttpService } from "./http-service";
 import { LocalResumableStagingStorage } from "./local-staging";
+import { createIsolatedPostgresDatabase, type IsolatedPostgresDatabase } from "../testing/isolated-postgres";
 
 const connectionString = process.env.MIGRATION_PROTOCOL_TEST_DATABASE_URL;
 const suite = connectionString ? describe : describe.skip;
 
 suite("V3.2 isolated HTTP transport", () => {
   let pool: Pool, prisma: PrismaClient, root: string, port: number, server: ReturnType<typeof createMigrationHttpService>;
+  let database: IsolatedPostgresDatabase;
   let client: MigrationTransportClient, credentialId: string, privatePem: string;
   const secret = randomBytes(32);
 
-  beforeAll(async () => { pool = new Pool({ connectionString, max: 8 }); prisma = new PrismaClient({ adapter: new PrismaPg(pool, { disposeExternalPool: false }) }); root = await mkdtemp(path.join(os.tmpdir(), "migration-v32-http-")); port = await freePort(); });
-  afterAll(async () => { await new Promise<void>((resolve) => server?.close(() => resolve())); await prisma.$disconnect(); await pool.end(); await rm(root, { recursive: true, force: true }); });
+  beforeAll(async () => { database = await createIsolatedPostgresDatabase(connectionString!, "transport-http"); pool = new Pool({ connectionString: database.connectionString, max: 8 }); prisma = new PrismaClient({ adapter: new PrismaPg(pool, { disposeExternalPool: false }) }); root = await mkdtemp(path.join(os.tmpdir(), "migration-v32-http-")); port = await freePort(); });
+  afterAll(async () => { await new Promise<void>((resolve) => server?.close(() => resolve())); await prisma.$disconnect(); await pool.end(); await database.dispose(); await rm(root, { recursive: true, force: true }); });
   beforeEach(async () => {
     if (server?.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
     await prisma.migrationAuditEvent.deleteMany(); await prisma.migrationRequestNonce.deleteMany(); await prisma.migrationRateLimitBucket.deleteMany(); await prisma.migrationCleanupLease.deleteMany(); await prisma.migrationUpload.deleteMany(); await prisma.migrationBatchLease.deleteMany(); await prisma.migrationSessionLease.deleteMany(); await prisma.migrationBatch.deleteMany(); await prisma.remoteMigrationSession.deleteMany(); await prisma.migrationCredential.deleteMany();
