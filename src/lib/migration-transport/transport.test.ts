@@ -18,8 +18,10 @@ describe("local resumable migration transport", () => {
     const token = issueUploadToken(claims, secret);
     expect(verifyUploadToken(token, secret, claims.expiresAt - 1)).toEqual(claims);
     expect(() => verifyUploadToken(token, secret, claims.expiresAt)).toThrow("MIGRATION_UPLOAD_TOKEN_EXPIRED");
-    const replacement = token.endsWith("x") ? "y" : "x";
-    expect(() => verifyUploadToken(`${token.slice(0, -1)}${replacement}`, secret)).toThrow("MIGRATION_UPLOAD_TOKEN_INVALID");
+    const separator = token.indexOf(".");
+    const signature = Buffer.from(token.slice(separator + 1), "base64url");
+    signature[0] ^= 1;
+    expect(() => verifyUploadToken(`${token.slice(0, separator)}.${signature.toString("base64url")}`, secret)).toThrow("MIGRATION_UPLOAD_TOKEN_INVALID");
     expect(() => verifyUploadToken(`${token}.malformed`, secret)).toThrow("MIGRATION_UPLOAD_TOKEN_INVALID");
   });
 
